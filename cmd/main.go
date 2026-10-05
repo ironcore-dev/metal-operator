@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	"flag"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/ironcore-dev/controller-utils/conditionutils"
 	migrationutils "github.com/ironcore-dev/controller-utils/migration"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
 
 	"github.com/ironcore-dev/metal-operator/internal/cmd/dns"
 	webhookv1alpha1 "github.com/ironcore-dev/metal-operator/internal/webhook/v1alpha1"
@@ -392,6 +394,7 @@ func main() { // nolint: gocyclo
 	}
 
 	var sessionCache *bmc.SessionCache
+	var bmcDialer bmc.Dialer = bmc.DirectDialer{}
 	switch bmcAuthMode {
 	case "session-cache":
 		if bmcSessionCacheTTL <= 0 {
@@ -411,6 +414,7 @@ func main() { // nolint: gocyclo
 			setupLog.Error(err, "Failed to register session cache shutdown")
 			os.Exit(1)
 		}
+		bmcDialer = bmc.NewPoolDialer(sessionCache)
 		setupLog.Info("Redfish session cache enabled", "ttl", bmcSessionCacheTTL)
 	case "basic", "":
 		// default: basic auth, no session cache
@@ -420,7 +424,6 @@ func main() { // nolint: gocyclo
 	}
 
 	bmcBaseOptions := bmc.Options{
-		SessionCache:            sessionCache,
 		PowerPollingInterval:    powerPollingInterval,
 		PowerPollingTimeout:     powerPollingTimeout,
 		ResourcePollingInterval: resourcePollingInterval,
@@ -434,6 +437,7 @@ func main() { // nolint: gocyclo
 		DefaultProtocol:    effectiveProtocol,
 		SkipCertValidation: effectiveSkipCert,
 		BMCOptions:         bmcBaseOptions,
+		Dialer:             bmcDialer,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "endpoint")
 		os.Exit(1)
@@ -458,6 +462,7 @@ func main() { // nolint: gocyclo
 		Conditions:             conditionutils.NewAccessor(conditionutils.AccessorOptions{}),
 		SSHResetTimeout:        sshResetTimeout,
 		BMCOptions:             bmcBaseOptions,
+		Dialer:                 bmcDialer,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "bmc")
 		os.Exit(1)
@@ -476,6 +481,7 @@ func main() { // nolint: gocyclo
 		Conditions:              conditionutils.NewAccessor(conditionutils.AccessorOptions{}),
 		DiscoveryIgnitionPath:   discoveryIgnitionPath,
 		BMCOptions:              bmcBaseOptions,
+		Dialer:                  bmcDialer,
 		DiscoveryTimeout:        discoveryTimeout,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "server")

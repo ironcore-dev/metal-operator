@@ -56,11 +56,11 @@ help: ## Display this help.
 
 .PHONY: manifests
 manifests: controller-gen ## Generate WebhookConfiguration, ClusterRole and CustomResourceDefinition objects.
-	"$(CONTROLLER_GEN)" rbac:roleName=manager-role crd webhook paths="./..." output:crd:artifacts:config=config/crd/bases
+	GOOS=linux "$(CONTROLLER_GEN)" rbac:roleName=manager-role crd webhook paths="./..." output:crd:artifacts:config=config/crd/bases
 
 .PHONY: generate
 generate: controller-gen goimports ## Generate code containing DeepCopy, DeepCopyInto, DeepCopyObject, and ApplyConfiguration implementations.
-	"$(CONTROLLER_GEN)" object paths="./..."
+	"$(CONTROLLER_GEN)" object paths="./api/..."
 	"$(CONTROLLER_GEN)" applyconfiguration:headerFile="hack/boilerplate.go.txt" paths="./api/..." output:applyconfiguration:dir=./client/applyconfiguration
 	"$(GOIMPORTS)" -w .
 
@@ -70,7 +70,7 @@ fmt: goimports ## Run goimports against code.
 
 .PHONY: vet
 vet: ## Run go vet against code.
-	go vet ./...
+	GOOS=linux go vet ./...
 
 .PHONY: check-gen
 check-gen: generate manifests docs helm fmt ## Run code generation, manifests generation, documentation generation, helm plugin setup, and formatting checks.
@@ -103,6 +103,11 @@ test-e2e: manifests generate fmt vet ## Run the e2e tests. Expected an isolated 
 	}
 	go test ./test/e2e/ -v -ginkgo.v
 
+.PHONY: test-int
+test-int: manifests generate fmt vet ## Run the integration tests.
+	go run ./internal/test/integration/setup-inttest --bin-dir "$(LOCALBIN)" -p path
+	go test ./internal/test/integration/ -v -ginkgo.v
+
 .PHONY: startbmc
 startbmc: mockserver ## Start Redfish mock server
 	@if pgrep -f "$(MOCKSERVER_BIN)" > /dev/null 2>&1; then \
@@ -124,15 +129,15 @@ stopbmc: ## Stop Redfish mock server (started by startbmc)
 
 .PHONY: lint
 lint: golangci-lint ## Run golangci-lint linter
-	"$(GOLANGCI_LINT)" run --max-same-issues=0
+	GOOS=linux "$(GOLANGCI_LINT)" run --max-same-issues=0
 
 .PHONY: lint-fix
 lint-fix: golangci-lint ## Run golangci-lint linter and perform fixes
-	"$(GOLANGCI_LINT)" run --fix
+	GOOS=linux "$(GOLANGCI_LINT)" run --fix
 
 .PHONY: lint-config
 lint-config: golangci-lint ## Verify golangci-lint linter configuration
-	"$(GOLANGCI_LINT)" config verify
+	GOOS=linux "$(GOLANGCI_LINT)" config verify
 
 .PHONY: test-alerts
 test-alerts: promtool yq ## Run Prometheus alert rule tests.
@@ -320,7 +325,7 @@ ENVTEST_VERSION ?= $(shell go list -m -f "{{ .Version }}" sigs.k8s.io/controller
 #ENVTEST_K8S_VERSION is the version of Kubernetes to use for setting up ENVTEST binaries (i.e. 1.31)
 ENVTEST_K8S_VERSION ?= $(shell go list -m -f "{{ .Version }}" k8s.io/api | awk -F'[v.]' '{printf "1.%d.%d",$$3, $$2}')
 
-GOLANGCI_LINT_VERSION ?= v2.12
+GOLANGCI_LINT_VERSION ?= v2.15.0
 GOIMPORTS_VERSION ?= v0.38.0
 CRD_REF_DOCS_VERSION ?= v0.2.0
 KUBEBUILDER_VERSION ?= v4.14.0
@@ -371,7 +376,7 @@ $(ENVTEST): $(LOCALBIN)
 
 .PHONY: golangci-lint
 golangci-lint: $(GOLANGCI_LINT) ## Download golangci-lint locally if necessary.
-$(GOLANGCI_LINT): $(LOCALBIN)
+$(GOLANGCI_LINT): $(LOCALBIN) .custom-gcl.yml
 	$(call go-install-tool,$(GOLANGCI_LINT),github.com/golangci/golangci-lint/v2/cmd/golangci-lint,$(GOLANGCI_LINT_VERSION))
 	@test -f .custom-gcl.yml && { \
 		echo "Building custom golangci-lint with plugins..." && \

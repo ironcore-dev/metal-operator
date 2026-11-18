@@ -17,7 +17,7 @@ import (
 type ServerEntry struct {
 	Name     string
 	Metadata map[string]string
-	ClaimRef *metalv1alpha1.ImmutableObjectReference
+	ClaimRef *metalv1alpha1.NamespacedUIDReference
 }
 
 type Index struct {

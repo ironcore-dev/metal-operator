@@ -4,24 +4,36 @@
 package main
 
 import (
+	"crypto/ed25519"
 	"crypto/tls"
-	"flag"
+	goflag "flag"
 	"fmt"
-	"math"
+	"net/url"
 	"os"
 	"path/filepath"
+	"text/template"
 	"time"
 
-	"github.com/ironcore-dev/controller-utils/conditionutils"
 	migrationutils "github.com/ironcore-dev/controller-utils/migration"
-
-	"github.com/ironcore-dev/metal-operator/internal/cmd/dns"
-	webhookv1alpha1 "github.com/ironcore-dev/metal-operator/internal/webhook/v1alpha1"
+	artifactpkg "github.com/ironcore-dev/metal-operator/internal/artifact"
+	"github.com/ironcore-dev/metal-operator/internal/boot"
+	"github.com/ironcore-dev/metal-operator/internal/bootlet/agent"
+	bootletagentserver "github.com/ironcore-dev/metal-operator/internal/bootlet/agent/server"
+	"github.com/ironcore-dev/metal-operator/internal/bootlet/agent/store"
+	"github.com/ironcore-dev/metal-operator/internal/cli"
+	"github.com/ironcore-dev/metal-operator/internal/configdrive"
+	"github.com/ironcore-dev/metal-operator/internal/content/local"
+	"github.com/ironcore-dev/metal-operator/internal/deploy"
+	"github.com/ironcore-dev/metal-operator/internal/drivers/redfish"
+	"github.com/ironcore-dev/metal-operator/internal/image"
+	"golang.org/x/crypto/ssh"
+	"k8s.io/utils/lru"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
+	flag "github.com/spf13/pflag"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -34,21 +46,21 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
-	"sigs.k8s.io/yaml"
-
-	"github.com/ironcore-dev/metal-operator/bmc"
 
 	metalv1alpha1 "github.com/ironcore-dev/metal-operator/api/v1alpha1"
-	"github.com/ironcore-dev/metal-operator/internal/api/macdb"
 	"github.com/ironcore-dev/metal-operator/internal/controller"
 	metalmetrics "github.com/ironcore-dev/metal-operator/internal/metrics"
-	"github.com/ironcore-dev/metal-operator/internal/migration"
 	// +kubebuilder:scaffold:imports
 )
 
 var (
-	scheme   = runtime.NewScheme()
-	setupLog = ctrl.Log.WithName("setup")
+	scheme       = runtime.NewScheme()
+	setupLog     = ctrl.Log.WithName("setup")
+	allBootModes = []metalv1alpha1.BootMode{
+		metalv1alpha1.BootModeISO,
+		metalv1alpha1.BootModeEFI,
+		metalv1alpha1.BootModeIPXE,
+	}
 )
 
 func init() {
@@ -70,16 +82,23 @@ func main() { // nolint: gocyclo
 		probeAddr                          string
 		secureMetrics                      bool
 		enableHTTP2                        bool
-		macPrefixesFile                    string
 		insecure                           bool
 		protocol                           string
 		skipCertValidation                 bool
-		managerNamespace                   string
 		webhookPort                        int
-		enforcePowerOff                    bool
 		watchFilter                        string
+		insecureRegistries                 []string
+		bootletImage                       string
+		agentTokenPrivateKey               string
+		contentDir                         string
+		baseURLString                      string
+		artifactServerAddress              string
+		bootletAgentServerAddress          string
+		ipxeScriptTemplatePath             string
+		defaultBootMode                    metalv1alpha1.BootMode
+		isoBuilderOptions                  cli.ISOBuilderOptions
+		ukiBuilderOptions                  cli.UKIBuilderOptions
 		serverResyncInterval               time.Duration
-		maintenanceResyncInterval          time.Duration
 		powerPollingInterval               time.Duration
 		powerPollingTimeout                time.Duration
 		resourcePollingInterval            time.Duration
@@ -87,14 +106,10 @@ func main() { // nolint: gocyclo
 		bmcFailureResetDelay               time.Duration
 		bmcResetResyncInterval             time.Duration
 		bmcResetWaitingInterval            time.Duration
-		sshResetTimeout                    time.Duration
 		serverMaxConcurrentReconciles      int
 		serverClaimMaxConcurrentReconciles int
-		dnsRecordTemplatePath              string
-		defaultFailedAutoRetryCount        int
 		skipMigrations                     bool
 	)
-
 	flag.IntVar(&serverMaxConcurrentReconciles, "server-max-concurrent-reconciles", 5,
 		"The maximum number of concurrent Server reconciles.")
 	flag.IntVar(&serverClaimMaxConcurrentReconciles, "server-claim-max-concurrent-reconciles", 5,
@@ -113,25 +128,29 @@ func main() { // nolint: gocyclo
 		"Defines the interval at which the bmc is polled when bmc reset is in-progress.")
 	flag.DurationVar(&bmcResetWaitingInterval, "bmc-reset-waiting-interval", 2*time.Minute,
 		"Defines the duration which the bmc waits before reconciling again when bmc has been reset.")
-	flag.DurationVar(&sshResetTimeout, "ssh-reset-timeout", 2*time.Minute,
-		"Timeout for SSH reset operations.")
-	flag.DurationVar(&maintenanceResyncInterval, "maintenance-resync-interval", 2*time.Minute,
-		"Defines the interval at which the CRD performing maintenance is polled during server maintenance task.")
-	flag.StringVar(&managerNamespace, "manager-namespace", "default", "Namespace the manager is running in.")
 	flag.BoolVar(&insecure, "insecure", true, "Deprecated: Use --protocol and --skip-cert-validation instead")
 	flag.StringVar(&protocol, "protocol", "",
 		"Protocol to use for BMC connections: 'http' or 'https'. "+
 			"If not set, defaults based on --insecure flag for compatibility")
 	flag.BoolVar(&skipCertValidation, "skip-cert-validation", false, "Skip TLS certificate validation when using HTTPS")
-	flag.StringVar(&macPrefixesFile, "mac-prefixes-file", "", "Location of the MAC prefixes file.")
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "The address the metric endpoint binds to.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
-	flag.BoolVar(&enforcePowerOff, "enforce-power-off", false,
-		"Enforce the power off of a Server when graceful shutdown fails.")
 	flag.StringVar(&watchFilter, "watch-filter", "",
 		"Watch filter value selecting the resources this instance owns. Only resources labeled "+
 			""+metalv1alpha1.WatchFilterLabel+"=<value> are watched and reconciled. If empty, only resources without "+
 			"the label are handled.")
+	flag.StringSliceVar(&insecureRegistries, "insecure-registry", insecureRegistries, "List of insecure registries.")
+	flag.StringVar((*string)(&defaultBootMode), "default-boot-mode", string(metalv1alpha1.BootModeISO),
+		fmt.Sprintf("Default boot mode to use for boot-mode. Available: %v", allBootModes))
+	flag.StringVar(&bootletImage, "bootlet-image", "bootlet:latest", "Image to use for bootlet.")
+	flag.StringVar(&agentTokenPrivateKey, "agent-token-private-key", "",
+		"Path to a file containing an OpenSSH formatted ed25519 private key.")
+	flag.StringVar(&contentDir, "content-dir", "", "Directory where built content is stored at.")
+	flag.StringVar(&baseURLString, "base-url", "http://localhost:8080", "Base URL to use.")
+	flag.StringVar(&artifactServerAddress, "artifact-server-address", ":8082", "Artifact server address to use.")
+	flag.StringVar(&bootletAgentServerAddress, "bootlet-agent-server-address", ":8083",
+		"Bootlet agent server address to use.")
+	flag.StringVar(&ipxeScriptTemplatePath, "ipxe-script-template", "", "Optional path to an ipxe script template to use.")
 	flag.IntVar(&webhookPort, "webhook-port", 9443, "The port to use for webhook server.")
 	flag.BoolVar(&enableLeaderElection, "leader-elect", false,
 		"Enable leader election for controller manager. "+
@@ -147,82 +166,23 @@ func main() { // nolint: gocyclo
 		"If set the metrics endpoint is served securely")
 	flag.BoolVar(&enableHTTP2, "enable-http2", false,
 		"If set, HTTP/2 will be enabled for the metrics and webhook servers")
-	flag.StringVar(&dnsRecordTemplatePath, "dns-record-template-path", "",
-		"Path to the DNS record template file used for creating DNS records for Servers.")
-	flag.IntVar(&defaultFailedAutoRetryCount, "default-failed-auto-retry-count", 0,
-		"The default number of auto retries for a CRD when it fails. 0 for no retries.")
 	flag.BoolVar(&skipMigrations, "skip-migrations", false, "Whether to skip any migration before start or not.")
 
+	goFlags := goflag.NewFlagSet("", goflag.ExitOnError)
 	opts := zap.Options{
 		Development: true,
 	}
-	opts.BindFlags(flag.CommandLine)
+	opts.BindFlags(goFlags)
+	flag.CommandLine.AddGoFlagSet(goFlags)
+	isoBuilderOptions.AddFlags(flag.CommandLine)
+	ukiBuilderOptions.AddFlags(flag.CommandLine)
 	flag.Parse()
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
 
-	// Handle protocol and TLS certificate validation flags with backward compatibility
-	var effectiveProtocol metalv1alpha1.ProtocolScheme
-	var effectiveSkipCert bool
-
-	if protocol != "" {
-		// New flag takes precedence
-		switch protocol {
-		case "http":
-			effectiveProtocol = metalv1alpha1.HTTPProtocolScheme
-		case "https":
-			effectiveProtocol = metalv1alpha1.HTTPSProtocolScheme
-		default:
-			setupLog.Error(nil, "Invalid protocol value. Must be 'http' or 'https'", "protocol", protocol)
-			os.Exit(1)
-		}
-		effectiveSkipCert = skipCertValidation
-	} else {
-		// Backward compatibility: use insecure flag
-		if insecure {
-			effectiveProtocol = metalv1alpha1.HTTPProtocolScheme
-			effectiveSkipCert = true // HTTP doesn't use TLS anyway
-			setupLog.Info("Using deprecated --insecure flag. Please migrate to --protocol=http")
-		} else {
-			effectiveProtocol = metalv1alpha1.HTTPSProtocolScheme
-			// Legacy behavior: insecure=false still skipped cert validation
-			effectiveSkipCert = true
-			setupLog.Info("Using deprecated --insecure=false flag. " +
-				"Please migrate to --protocol=https --skip-cert-validation=false for secure connections")
-		}
-	}
-
-	if effectiveSkipCert && effectiveProtocol == metalv1alpha1.HTTPSProtocolScheme {
-		setupLog.Info("WARNING: TLS certificate verification is disabled. This is not recommended for production")
-	}
-
-	dnsRecordTemplate := ""
-
-	if dnsRecordTemplatePath != "" {
-		var err error
-		dnsRecordTemplate, err = dns.LoadTemplate(dnsRecordTemplatePath)
-		if err != nil {
-			setupLog.Error(err, "unable to load DNS record template")
-			os.Exit(1)
-		}
-	}
-
-	// Load MACAddress DB
-	macPRefixes := &macdb.MacPrefixes{}
-	if macPrefixesFile != "" {
-		macPrefixesData, err := os.ReadFile(macPrefixesFile)
-		if err != nil {
-			setupLog.Error(err, "unable to read MACAddress DB")
-			os.Exit(1)
-		}
-		if err := yaml.Unmarshal(macPrefixesData, macPRefixes); err != nil {
-			setupLog.Error(err, "failed to unmarshal the MAC prefixes file")
-			os.Exit(1)
-		}
-	}
-
-	if defaultFailedAutoRetryCount < 0 || defaultFailedAutoRetryCount > math.MaxInt32 {
-		setupLog.Error(nil, "--default-failed-auto-retry-count can not be negative value or greater than int32 max value")
+	baseURL, err := url.Parse(baseURLString)
+	if err != nil {
+		setupLog.Error(err, "Invalid base URL")
 		os.Exit(1)
 	}
 
@@ -237,7 +197,7 @@ func main() { // nolint: gocyclo
 		c.NextProtos = []string{"http/1.1"}
 	}
 
-	tlsOpts := []func(*tls.Config){}
+	var tlsOpts []func(*tls.Config)
 
 	// Create watchers for metrics and webhooks certificates
 	var metricsCertWatcher, webhookCertWatcher *certwatcher.CertWatcher
@@ -361,16 +321,170 @@ func main() { // nolint: gocyclo
 	ctrlmetrics.Registry.MustRegister(serverCollector)
 	setupLog.Info("Registered custom server metrics collector")
 
+	if agentTokenPrivateKey == "" {
+		setupLog.Error(nil, "Must specify agent token private key")
+		os.Exit(1)
+	}
+
+	pemBytes, err := os.ReadFile(agentTokenPrivateKey)
+	if err != nil {
+		setupLog.Error(err, "Failed to read agent token private key")
+		os.Exit(1)
+	}
+
+	anyPrivateKey, err := ssh.ParseRawPrivateKey(pemBytes)
+	if err != nil {
+		setupLog.Error(err, "Failed to parse agent token private key")
+		os.Exit(1)
+	}
+
+	privateKey, ok := anyPrivateKey.(ed25519.PrivateKey)
+	if !ok {
+		setupLog.Error(nil, "Key is not an ed25519 private key")
+		os.Exit(1)
+	}
+
+	cs := local.NewStore(contentDir)
+
+	dialer := redfish.NewPool(redfish.WithLogger(mgr.GetLogger().WithName("redfish").WithName("pool")))
+	drv := redfish.New(mgr.GetClient(), dialer)
+
+	targetCtrl := boot.AsTargetControl(drv.Target)
+	cfgDriveCtrl := boot.AsConfigDriveControl(drv.ConfigDrive)
+
+	claimPowerCtrl := &controller.ServerPowerControl{Client: mgr.GetClient()}
+
+	targetProviderResolver := boot.NewTargetProviderResolver(
+		defaultBootMode,
+		map[metalv1alpha1.BootMode]boot.TargetProvider{
+			metalv1alpha1.BootModeISO:  deploy.NewArtifactISOTargetProvider(mgr.GetClient()),
+			metalv1alpha1.BootModeEFI:  deploy.NewArtifactUKITargetProvider(mgr.GetClient()),
+			metalv1alpha1.BootModeIPXE: deploy.NewArtifactIPXETargetProvider(mgr.GetClient()),
+		},
+	)
+
+	repoProvider := image.NewRepositoryProvider(image.WithInsecureRegistries(insecureRegistries...))
+
+	directDeployer := deploy.NewDirectDeployer(deploy.DirectDeployerOptions{
+		NetworkProvider:        nil,
+		TargetProviderResolver: targetProviderResolver,
+		TargetControl:          targetCtrl,
+		PowerControl:           claimPowerCtrl,
+		ConfigDriveProvider: deploy.NewArtifactConfigDriveProvider(mgr.GetClient(),
+			deploy.WithExtraLabels{"managed-by": "direct-deployer"},
+		),
+		ConfigDriveControl: cfgDriveCtrl,
+	})
+
+	bootletAgentProvider, err := agent.NewProvider(agent.ProviderOptions{
+		Image:              bootletImage,
+		ServerBaseURL:      baseURL.String(),
+		ImageResolver:      image.DefaultResolver,
+		TokenIssuer:        agent.NewEdDSATokenIssuer(privateKey),
+		RepositoryProvider: repoProvider,
+		ConfigDriveProvider: deploy.NewArtifactConfigDriveProvider(mgr.GetClient(),
+			deploy.WithExtraLabels{"managed-by": "agent-deployer"},
+		),
+	})
+	if err != nil {
+		setupLog.Error(err, "Failed to initialize agent provider")
+		os.Exit(1)
+	}
+
+	diskDeployer := deploy.NewDiskDeployer(deploy.DiskDeployerOptions{
+		TargetControl:  targetCtrl,
+		PowerControl:   claimPowerCtrl,
+		DirectDeployer: directDeployer.WithCanEmbedConfigDrive(),
+		AgentProvider:  bootletAgentProvider,
+	})
+
+	ukiBuilder, err := ukiBuilderOptions.Build()
+	if err != nil {
+		setupLog.Error(err, "Failed to create uki builder")
+		os.Exit(1)
+	}
+
+	isoBuilder, err := isoBuilderOptions.Build(ukiBuilder)
+	if err != nil {
+		setupLog.Error(err, "Failed to initialize ISO builder")
+		os.Exit(1)
+	}
+
+	configDriveBuilder, err := configdrive.NewBuilder()
+	if err != nil {
+		setupLog.Error(err, "Failed to initialize config drive builder")
+		os.Exit(1)
+	}
+
+	artifactISOBuilder := &artifactpkg.ISOBuilder{
+		ISOBuilder:         isoBuilder,
+		RepositoryProvider: repoProvider,
+	}
+
+	artifactUKIBuilder := &artifactpkg.UKIBuilder{
+		UKIBuilder:         ukiBuilder,
+		RepositoryProvider: repoProvider,
+	}
+
+	var ipxeScriptTemplate *template.Template
+	if ipxeScriptTemplatePath != "" {
+		t, err := template.New("ipxe-script").ParseFiles(ipxeScriptTemplatePath)
+		if err != nil {
+			setupLog.Error(err, "Failed to parse IPXE script template")
+			os.Exit(1)
+		}
+
+		ipxeScriptTemplate = t
+	}
+
+	artifactIPXEBuilder := &artifactpkg.IPXEBuilder{
+		ScriptTemplate:     ipxeScriptTemplate,
+		RepositoryProvider: repoProvider,
+	}
+
+	artifactConfigDriveBuilder := &artifactpkg.ConfigDriveBuilder{
+		Client:             mgr.GetClient(),
+		ConfigDriveBuilder: configDriveBuilder,
+	}
+
+	artifactBuilders := artifactpkg.NewBuilders().
+		RegisterTyped(artifactpkg.ISOBuilderName, artifactISOBuilder).
+		RegisterTyped(artifactpkg.IPXEBuilderName, artifactIPXEBuilder).
+		RegisterTyped(artifactpkg.UKIBuilderName, artifactUKIBuilder).
+		RegisterTyped(artifactpkg.ConfigDriveBuilderName, artifactConfigDriveBuilder)
+
+	artifactSrv, err := artifactpkg.NewServer(artifactpkg.ServerOptions{
+		Addr:   artifactServerAddress,
+		Client: mgr.GetClient(),
+		Store:  cs,
+	})
+	if err != nil {
+		setupLog.Error(err, "Failed to create artifact server")
+		os.Exit(1)
+	}
+	if err := mgr.Add(artifactSrv); err != nil {
+		setupLog.Error(err, "Failed to add artifact server")
+		os.Exit(1)
+	}
+
+	agentSrv, err := bootletagentserver.New(bootletagentserver.Options{
+		Listener:      nil,
+		Addr:          bootletAgentServerAddress,
+		Authenticator: bootletagentserver.DefaultAuthenticator(agent.NewVerifier(privateKey.Public().(ed25519.PublicKey))),
+		Logger:        mgr.GetLogger().WithName("bootlet").WithName("server"),
+		Store:         store.NewMemory(),
+	})
+	if err != nil {
+		setupLog.Error(err, "Failed to create agent server")
+		os.Exit(1)
+	}
+	if err := mgr.Add(agentSrv); err != nil {
+		setupLog.Error(err, "Failed to add agent server")
+		os.Exit(1)
+	}
+
 	if !skipMigrations {
 		migrator := migrationutils.NewMigrator()
-		if err := migrator.Add(&migration.ServerBMCOwnerReferenceMigration{Client: mgr.GetClient()}); err != nil {
-			setupLog.Error(err, "Failed to add Server BMC owner reference migration")
-			os.Exit(1)
-		}
-		if err := migrator.Add(&migration.EndpointOwnerReferenceMigration{Client: mgr.GetClient()}); err != nil {
-			setupLog.Error(err, "Failed to add Endpoint owner reference migration")
-			os.Exit(1)
-		}
 		if err := mgr.Add(migrator); err != nil {
 			setupLog.Error(err, "Failed to add migrator to manager")
 			os.Exit(1)
@@ -378,84 +492,36 @@ func main() { // nolint: gocyclo
 		mgr = migrationutils.WrapManager(migrator, mgr)
 	}
 
-	if err = (&controller.EndpointReconciler{
-		Client:             mgr.GetClient(),
-		Scheme:             mgr.GetScheme(),
-		MACPrefixes:        macPRefixes,
-		DefaultProtocol:    effectiveProtocol,
-		SkipCertValidation: effectiveSkipCert,
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "Failed to create controller", "controller", "endpoint")
-		os.Exit(1)
-	}
-	if err = (&controller.BMCSecretReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "Failed to create controller", "controller", "bmcsecret")
-		os.Exit(1)
-	}
-	if err = (&controller.BMCReconciler{
-		Client:                 mgr.GetClient(),
-		Scheme:                 mgr.GetScheme(),
-		DefaultProtocol:        effectiveProtocol,
-		SkipCertValidation:     effectiveSkipCert,
-		BMCFailureResetDelay:   bmcFailureResetDelay,
-		BMCResetWaitTime:       bmcResetWaitingInterval,
-		BMCClientRetryInterval: bmcResetResyncInterval,
-		ManagerNamespace:       managerNamespace,
-		DNSRecordTemplate:      dnsRecordTemplate,
-		Conditions:             conditionutils.NewAccessor(conditionutils.AccessorOptions{}),
-		SSHResetTimeout:        sshResetTimeout,
-		BMCOptions: bmc.Options{
-			BasicAuth: true,
-		},
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "Failed to create controller", "controller", "bmc")
-		os.Exit(1)
-	}
 	if err = (&controller.ServerReconciler{
 		Client:                  mgr.GetClient(),
 		APIReader:               mgr.GetAPIReader(),
 		Scheme:                  mgr.GetScheme(),
 		Recorder:                mgr.GetEventRecorder("server-controller"),
-		DefaultProtocol:         effectiveProtocol,
-		SkipCertValidation:      effectiveSkipCert,
-		ManagerNamespace:        managerNamespace,
-		ResyncInterval:          serverResyncInterval,
-		EnforcePowerOff:         enforcePowerOff,
+		AbsenceCache:            lru.New(1024),
 		MaxConcurrentReconciles: serverMaxConcurrentReconciles,
-		Conditions:              conditionutils.NewAccessor(conditionutils.AccessorOptions{}),
-		BMCOptions: bmc.Options{
-			BasicAuth:               true,
-			PowerPollingInterval:    powerPollingInterval,
-			PowerPollingTimeout:     powerPollingTimeout,
-			ResourcePollingInterval: resourcePollingInterval,
-			ResourcePollingTimeout:  resourcePollingTimeout,
-		},
+		PowerControl:            drv.Power,
+		PowerInspector:          drv.Power,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "server")
-		os.Exit(1)
-	}
-	if err = (&controller.ServerBootConfigurationReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "Failed to create controller", "controller", "serverbootconfiguration")
 		os.Exit(1)
 	}
 	if err = (&controller.ServerClaimReconciler{
 		Client:                  mgr.GetClient(),
 		Scheme:                  mgr.GetScheme(),
 		MaxConcurrentReconciles: serverClaimMaxConcurrentReconciles,
+		RepositoryProvider:      repoProvider,
+		ImageResolver:           image.DefaultResolver,
+		PowerControl:            claimPowerCtrl,
+		DirectDeployer:          directDeployer,
+		DiskDeployer:            diskDeployer,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "serverclaim")
 		os.Exit(1)
 	}
 	if err = (&controller.ServerClaimSchedulerReconciler{
-		Client:                  mgr.GetClient(),
-		APIReader:               mgr.GetAPIReader(),
-		MaxConcurrentReconciles: serverClaimMaxConcurrentReconciles,
+		Client:        mgr.GetClient(),
+		EventRecorder: mgr.GetEventRecorder("server-claim-scheduler"),
+		APIReader:     mgr.GetAPIReader(),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "serverclaimscheduler")
 		os.Exit(1)
@@ -472,31 +538,24 @@ func main() { // nolint: gocyclo
 		setupLog.Error(err, "Failed to create controller", "controller", "serverreadinessruleserver")
 		os.Exit(1)
 	}
+	if err := (&controller.ArtifactReconciler{
+		Client:   mgr.GetClient(),
+		Content:  cs,
+		Scheme:   mgr.GetScheme(),
+		Builders: artifactBuilders,
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "artifact")
+		os.Exit(1)
+	}
+	if err := (&controller.GlobalExposureReconciler{
+		Client:  mgr.GetClient(),
+		Scheme:  mgr.GetScheme(),
+		BaseURL: baseURL,
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "globalexposure")
+		os.Exit(1)
+	}
 	// +kubebuilder:scaffold:builder
-
-	// nolint:goconst
-	if os.Getenv("ENABLE_WEBHOOKS") != "false" {
-		if err := webhookv1alpha1.SetupEndpointWebhookWithManager(mgr); err != nil {
-			setupLog.Error(err, "Failed to create webhook", "webhook", "endpoint")
-			os.Exit(1)
-		}
-	}
-	// nolint:goconst
-	if os.Getenv("ENABLE_WEBHOOKS") != "false" {
-		if err := webhookv1alpha1.SetupBMCSecretWebhookWithManager(mgr); err != nil {
-			setupLog.Error(err, "Failed to create webhook", "webhook", "bmcsecret")
-			os.Exit(1)
-		}
-	}
-	// nolint:goconst
-	if os.Getenv("ENABLE_WEBHOOKS") != "false" {
-		if err := webhookv1alpha1.SetupServerWebhookWithManager(mgr); err != nil {
-			setupLog.Error(err, "Failed to create webhook", "webhook", "server")
-			os.Exit(1)
-		}
-	}
-	// nolint:goconst
-	// nolint:goconst
 
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
 		setupLog.Error(err, "Failed to set up health check")

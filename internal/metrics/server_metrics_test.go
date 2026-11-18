@@ -11,7 +11,6 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/testutil"
 	prometheus_io "github.com/prometheus/client_model/go"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -27,37 +26,6 @@ func TestMetrics(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "Metrics Suite")
 }
-
-var _ = Describe("ServerReconciliationTotal", func() {
-	BeforeEach(func() {
-		// Reset metric before each test
-		metrics.ServerReconciliationTotal.Reset()
-	})
-
-	It("should increment success counter", func() {
-		metrics.ServerReconciliationTotal.WithLabelValues("success").Inc()
-		metrics.ServerReconciliationTotal.WithLabelValues("success").Inc()
-
-		value := testutil.ToFloat64(metrics.ServerReconciliationTotal.WithLabelValues("success"))
-		Expect(value).To(Equal(2.0))
-	})
-
-	It("should increment error counters separately", func() {
-		metrics.ServerReconciliationTotal.WithLabelValues("success").Inc()
-		metrics.ServerReconciliationTotal.WithLabelValues("error_fetch").Inc()
-		metrics.ServerReconciliationTotal.WithLabelValues("error_reconcile").Inc()
-		metrics.ServerReconciliationTotal.WithLabelValues("error_reconcile").Inc()
-
-		successCount := testutil.ToFloat64(metrics.ServerReconciliationTotal.WithLabelValues("success"))
-		Expect(successCount).To(Equal(1.0))
-
-		fetchErrorCount := testutil.ToFloat64(metrics.ServerReconciliationTotal.WithLabelValues("error_fetch"))
-		Expect(fetchErrorCount).To(Equal(1.0))
-
-		reconcileErrorCount := testutil.ToFloat64(metrics.ServerReconciliationTotal.WithLabelValues("error_reconcile"))
-		Expect(reconcileErrorCount).To(Equal(2.0))
-	})
-})
 
 var _ = Describe("ServerStateCollector", func() {
 	var (
@@ -98,19 +66,19 @@ var _ = Describe("ServerStateCollector", func() {
 		// Create servers in different states
 		servers := []metalv1alpha1.Server{
 			{
-				ObjectMeta: metav1.ObjectMeta{Name: "server1"},
-				Spec:       metalv1alpha1.ServerSpec{SystemUUID: "uuid1"},
-				Status:     metalv1alpha1.ServerStatus{State: metalv1alpha1.ServerStateAvailable},
+				Name:   "server1",
+				Spec:   metalv1alpha1.ServerSpec{SystemUUID: "uuid1"},
+				Status: metalv1alpha1.ServerStatus{State: metalv1alpha1.ServerStateAvailable},
 			},
 			{
-				ObjectMeta: metav1.ObjectMeta{Name: "server2"},
-				Spec:       metalv1alpha1.ServerSpec{SystemUUID: "uuid2"},
-				Status:     metalv1alpha1.ServerStatus{State: metalv1alpha1.ServerStateAvailable},
+				Name:   "server2",
+				Spec:   metalv1alpha1.ServerSpec{SystemUUID: "uuid2"},
+				Status: metalv1alpha1.ServerStatus{State: metalv1alpha1.ServerStateAvailable},
 			},
 			{
-				ObjectMeta: metav1.ObjectMeta{Name: "server3"},
-				Spec:       metalv1alpha1.ServerSpec{SystemUUID: "uuid3"},
-				Status:     metalv1alpha1.ServerStatus{State: metalv1alpha1.ServerStateReserved},
+				Name:   "server3",
+				Spec:   metalv1alpha1.ServerSpec{SystemUUID: "uuid3"},
+				Status: metalv1alpha1.ServerStatus{State: metalv1alpha1.ServerStateBound},
 			},
 		}
 
@@ -152,46 +120,46 @@ var _ = Describe("ServerStateCollector", func() {
 		// Assert enum pattern: all states emitted per server with 1 for current, 0 for others
 		// server1 is Available
 		Expect(stateMetrics[stateKey{server: "server1", state: "Available"}]).To(Equal(1.0))
-		Expect(stateMetrics[stateKey{server: "server1", state: "Reserved"}]).To(Equal(0.0))
+		Expect(stateMetrics[stateKey{server: "server1", state: "Bound"}]).To(Equal(0.0))
 		Expect(stateMetrics[stateKey{server: "server1", state: "Error"}]).To(Equal(0.0))
 
 		// server2 is Available
 		Expect(stateMetrics[stateKey{server: "server2", state: "Available"}]).To(Equal(1.0))
-		Expect(stateMetrics[stateKey{server: "server2", state: "Reserved"}]).To(Equal(0.0))
+		Expect(stateMetrics[stateKey{server: "server2", state: "Bound"}]).To(Equal(0.0))
 
-		// server3 is Reserved
+		// server3 is Bound
 		Expect(stateMetrics[stateKey{server: "server3", state: "Available"}]).To(Equal(0.0))
-		Expect(stateMetrics[stateKey{server: "server3", state: "Reserved"}]).To(Equal(1.0))
+		Expect(stateMetrics[stateKey{server: "server3", state: "Bound"}]).To(Equal(1.0))
 
-		// Total: 3 servers × 3 states = 9 state metrics
-		Expect(stateMetrics).To(HaveLen(9))
+		// Total: 3 servers × 5 states = 15 state metrics
+		Expect(stateMetrics).To(HaveLen(15))
 	})
 
 	It("should emit enum metrics for all power states per server", func(ctx SpecContext) {
 		// Create servers with different power states
 		servers := []metalv1alpha1.Server{
 			{
-				ObjectMeta: metav1.ObjectMeta{Name: "server1"},
-				Spec:       metalv1alpha1.ServerSpec{SystemUUID: "uuid1"},
+				Name: "server1",
+				Spec: metalv1alpha1.ServerSpec{SystemUUID: "uuid1"},
 				Status: metalv1alpha1.ServerStatus{
-					State:      metalv1alpha1.ServerStateAvailable,
-					PowerState: metalv1alpha1.ServerOnPowerState,
+					State: metalv1alpha1.ServerStateAvailable,
+					Power: metalv1alpha1.PowerStateOn,
 				},
 			},
 			{
-				ObjectMeta: metav1.ObjectMeta{Name: "server2"},
-				Spec:       metalv1alpha1.ServerSpec{SystemUUID: "uuid2"},
+				Name: "server2",
+				Spec: metalv1alpha1.ServerSpec{SystemUUID: "uuid2"},
 				Status: metalv1alpha1.ServerStatus{
-					State:      metalv1alpha1.ServerStateAvailable,
-					PowerState: metalv1alpha1.ServerOnPowerState,
+					State: metalv1alpha1.ServerStateAvailable,
+					Power: metalv1alpha1.PowerStateOn,
 				},
 			},
 			{
-				ObjectMeta: metav1.ObjectMeta{Name: "server3"},
-				Spec:       metalv1alpha1.ServerSpec{SystemUUID: "uuid3"},
+				Name: "server3",
+				Spec: metalv1alpha1.ServerSpec{SystemUUID: "uuid3"},
 				Status: metalv1alpha1.ServerStatus{
-					State:      metalv1alpha1.ServerStateReserved,
-					PowerState: metalv1alpha1.ServerOffPowerState,
+					State: metalv1alpha1.ServerStateBound,
+					Power: metalv1alpha1.PowerStateOff,
 				},
 			},
 		}
@@ -254,11 +222,11 @@ var _ = Describe("ServerStateCollector", func() {
 	It("should emit condition metrics", func(ctx SpecContext) {
 		// Create server with conditions
 		server := metalv1alpha1.Server{
-			ObjectMeta: metav1.ObjectMeta{Name: "server1"},
-			Spec:       metalv1alpha1.ServerSpec{SystemUUID: "uuid1"},
+			Name: "server1",
+			Spec: metalv1alpha1.ServerSpec{SystemUUID: "uuid1"},
 			Status: metalv1alpha1.ServerStatus{
-				State:      metalv1alpha1.ServerStateAvailable,
-				PowerState: metalv1alpha1.ServerOnPowerState,
+				State: metalv1alpha1.ServerStateAvailable,
+				Power: metalv1alpha1.PowerStateOn,
 				Conditions: []metav1.Condition{
 					{
 						Type:   "Ready",
@@ -319,9 +287,9 @@ var _ = Describe("ServerStateCollector", func() {
 	It("should emit all enum states with value 0 when server has no state set", func(ctx SpecContext) {
 		// Create server without state set
 		server := metalv1alpha1.Server{
-			ObjectMeta: metav1.ObjectMeta{Name: "server1"},
-			Spec:       metalv1alpha1.ServerSpec{SystemUUID: "uuid1"},
-			Status:     metalv1alpha1.ServerStatus{},
+			Name:   "server1",
+			Spec:   metalv1alpha1.ServerSpec{SystemUUID: "uuid1"},
+			Status: metalv1alpha1.ServerStatus{},
 		}
 
 		Expect(fakeClient.Create(ctx, &server)).To(Succeed())
@@ -361,6 +329,6 @@ var _ = Describe("ServerStateCollector", func() {
 
 		// All states should be 0 since no state is set
 		Expect(stateMetrics[stateKey{server: "server1", state: "Available"}]).To(Equal(0.0))
-		Expect(stateMetrics).To(HaveLen(3)) // All states emitted
+		Expect(stateMetrics).To(HaveLen(5)) // All states emitted
 	})
 })

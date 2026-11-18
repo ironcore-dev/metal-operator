@@ -38,9 +38,9 @@ rules:
 - apiGroups:
   - metal.ironcore.dev
   resources:
-  - bmcs
-  - bmcsecrets
-  - endpoints
+  - artifacts
+  - bundles
+  - globalexposures
   - serverbootconfigurations
   - serverconfigurations
   - serverreadinessrules
@@ -56,10 +56,8 @@ rules:
 - apiGroups:
   - metal.ironcore.dev
   resources:
-  - bmcs/finalizers
-  - bmcsecrets/finalizers
-  - endpoints/finalizers
-  - serverbootconfigurations/finalizers
+  - artifacts/finalizers
+  - globalexposures/finalizers
   - serverclaims/finalizers
   - serverreadinessrules/finalizers
   - servers/finalizers
@@ -68,10 +66,8 @@ rules:
 - apiGroups:
   - metal.ironcore.dev
   resources:
-  - bmcs/status
-  - bmcsecrets/status
-  - endpoints/status
-  - serverbootconfigurations/status
+  - artifacts/status
+  - globalexposures/status
   - serverclaims/status
   - serverreadinessrules/status
   - servers/status
@@ -79,6 +75,16 @@ rules:
   - get
   - patch
   - update
+- apiGroups:
+  - metal.ironcore.dev
+  resources:
+  - bmcs
+  - bmcsecrets
+  - endpoints
+  verbs:
+  - get
+  - list
+  - watch
 - apiGroups:
   - metal.ironcore.dev
   resources:

@@ -6,30 +6,117 @@ package controller
 import (
 	"context"
 	"fmt"
-	"maps"
+	"iter"
 
 	metalv1alpha1 "github.com/ironcore-dev/metal-operator/api/v1alpha1"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
+
+type ServerInfo struct {
+	server *metalv1alpha1.Server
+	claims map[types.UID]*metalv1alpha1.ServerClaim
+}
+
+func (i *ServerInfo) Server() *metalv1alpha1.Server {
+	return i.server
+}
+
+type ServerClaimCache struct {
+	servers map[string]*ServerInfo
+}
+
+func newServerInfo() *ServerInfo {
+	return &ServerInfo{
+		claims: make(map[types.UID]*metalv1alpha1.ServerClaim),
+	}
+}
+
+func (c *ServerClaimCache) AddServer(server *metalv1alpha1.Server) {
+	s, ok := c.servers[server.Name]
+	if !ok {
+		s = newServerInfo()
+		if c.servers == nil {
+			c.servers = map[string]*ServerInfo{}
+		}
+		c.servers[server.Name] = s
+	}
+	s.server = server
+}
+
+func (c *ServerClaimCache) RemoveServer(server *metalv1alpha1.Server) {
+	s, ok := c.servers[server.Name]
+	if !ok {
+		return
+	}
+
+	s.server = nil
+	if len(s.claims) == 0 {
+		delete(c.servers, server.Name)
+	}
+}
+
+func (c *ServerClaimCache) AddClaim(claim *metalv1alpha1.ServerClaim) {
+	server := claim.Spec.ServerRef
+	s, ok := c.servers[server.Name]
+	if !ok {
+		s = newServerInfo()
+		if c.servers == nil {
+			c.servers = map[string]*ServerInfo{}
+		}
+		c.servers[server.Name] = s
+	}
+
+	s.claims[claim.UID] = claim
+}
+
+func (c *ServerClaimCache) RemoveClaim(claim *metalv1alpha1.ServerClaim) {
+	server := claim.Spec.ServerRef
+	s, ok := c.servers[server.Name]
+	if !ok {
+		return
+	}
+
+	delete(s.claims, claim.UID)
+	// Garbage collect non-existent server if it's not used anymore.
+	if len(s.claims) == 0 && s.server == nil {
+		delete(c.servers, server.Name)
+	}
+}
+
+func (c *ServerClaimCache) Servers() iter.Seq[*ServerInfo] {
+	return func(yield func(*ServerInfo) bool) {
+		for _, server := range c.servers {
+			if server.server == nil {
+				continue
+			}
+			if !yield(server) {
+				return
+			}
+		}
+	}
+}
 
 // ServerClaimSchedulerReconciler schedules unbound ServerClaims onto matching Servers
 // and drives the claim phase from Unbound to Bound once the binding is complete.
 type ServerClaimSchedulerReconciler struct {
 	client.Client
-	APIReader               client.Reader
-	MaxConcurrentReconciles int
+	events.EventRecorder
+	APIReader client.Reader
+	cache     ServerClaimCache
 }
 
 // +kubebuilder:rbac:groups=metal.ironcore.dev,resources=serverclaims,verbs=get;list;watch;update;patch
@@ -44,224 +131,193 @@ func (r *ServerClaimSchedulerReconciler) Reconcile(ctx context.Context, req ctrl
 	if err := r.Get(ctx, req.NamespacedName, claim); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	if !claim.DeletionTimestamp.IsZero() || claim.Spec.ServerRef != nil {
+		return ctrl.Result{}, nil
+	}
 	return r.schedule(ctx, claim)
 }
 
-func (r *ServerClaimSchedulerReconciler) schedule(ctx context.Context, claim *metalv1alpha1.ServerClaim) (ctrl.Result, error) {
-	log := ctrl.LoggerFrom(ctx)
-	log.V(1).Info("Scheduling ServerClaim")
+func (r *ServerClaimSchedulerReconciler) toleratesTaints(info *ServerInfo, claim *metalv1alpha1.ServerClaim) bool {
+	return tolerates(info.Server().Spec.Taints, claim.Spec.Tolerations)
+}
 
-	if !claim.DeletionTimestamp.IsZero() {
-		return ctrl.Result{}, nil
+func (r *ServerClaimSchedulerReconciler) matchesLabels(server *ServerInfo, claim *metalv1alpha1.ServerClaim) (bool, error) {
+	serverSel := claim.Spec.ServerSelector
+	if serverSel == nil {
+		return true, nil
 	}
-	if shouldIgnoreReconciliation(claim) {
-		log.V(1).Info("Skipped ServerClaim scheduling")
-		return ctrl.Result{}, nil
+	sel, err := metav1.LabelSelectorAsSelector(serverSel)
+	if err != nil {
+		return false, err
 	}
+	return sel.Matches(labels.Set(server.Server().Labels)), nil
+}
+
+func (r *ServerClaimSchedulerReconciler) schedule(ctx context.Context, claim *metalv1alpha1.ServerClaim) (res ctrl.Result, err error) {
+	log := ctrl.LoggerFrom(ctx)
 
 	// late state initialization, so unscheduled claims show up as Unbound
 	if claim.Status.Phase == "" {
-		if modified, err := patchServerClaimPhase(ctx, r.Client, claim, metalv1alpha1.PhaseUnbound); err != nil || modified {
+		if modified, err := r.patchClaimPhase(ctx, r.Client, claim, metalv1alpha1.PhaseUnbound); err != nil || modified {
 			return ctrl.Result{}, err
 		}
 	}
 
-	server, err := r.claimServer(ctx, claim)
-	if err != nil {
-		return ctrl.Result{}, err
+	var filtered []*ServerInfo
+	for server := range r.cache.Servers() {
+		if !r.isServerClaimable(server) {
+			log.V(5).Info("Server filtered", "reason", "server not claimable")
+			continue
+		}
+		if !r.toleratesTaints(server, claim) {
+			log.V(5).Info("Server filtered", "reason", "taints do not match")
+			continue
+		}
+		ok, err := r.matchesLabels(server, claim)
+		if err != nil {
+			return ctrl.Result{}, reconcile.TerminalError(fmt.Errorf("matching server labels: %w", err))
+		}
+		if !ok {
+			log.V(5).Info("Server filtered", "reason", "labels do not match")
+			continue
+		}
+
+		filtered = append(filtered, server)
 	}
-	if server == nil {
-		log.V(1).Info("No claimable Server found")
+	if len(filtered) == 0 {
+		r.Eventf(claim, nil, v1.EventTypeNormal, "OutOfCapacity", "Scheduling", "No servers available after filtering to schedule claim on")
 		return ctrl.Result{}, nil
 	}
 
-	if modified, err := r.patchServerRef(ctx, claim, server); err != nil || modified {
-		return ctrl.Result{}, err
-	}
-
-	if modified, err := patchServerClaimPhase(ctx, r.Client, claim, metalv1alpha1.PhaseBound); err != nil || modified {
-		return ctrl.Result{}, err
-	}
-	log.V(1).Info("Bound Server to ServerClaim", "Server", server.Name, "ServerClaim", claim.Name)
-	return ctrl.Result{}, nil
+	server := filtered[0].Server()
+	log.V(1).Info("Binding claim to server", "serverName", server.Name)
+	return ctrl.Result{}, r.bind(ctx, claim, server)
 }
 
-func (r *ServerClaimSchedulerReconciler) claimServer(ctx context.Context, claim *metalv1alpha1.ServerClaim) (*metalv1alpha1.Server, error) {
-	log := ctrl.LoggerFrom(ctx)
-
-	// An explicit server reference only allows that very server as a candidate.
-	if claim.Spec.ServerRef != nil {
-		server := &metalv1alpha1.Server{}
-		if err := r.Get(ctx, client.ObjectKey{Name: claim.Spec.ServerRef.Name}, server); err != nil {
-			return nil, client.IgnoreNotFound(err)
-		}
-		if ref := server.Spec.ServerClaimRef; ref != nil && ref.Name == claim.Name && ref.Namespace == claim.Namespace {
-			return server, nil
-		}
-		selector, err := metav1.LabelSelectorAsSelector(claim.Spec.ServerSelector)
-		if err != nil {
-			return nil, err
-		}
-		if claim.Spec.ServerSelector != nil && !selector.Matches(labels.Set(server.Labels)) {
-			log.V(1).Info("Server does not match label selector", "Server", server.Name, "ServerClaim", claim.Name)
-			return nil, nil
-		}
-		return r.tryClaimServer(ctx, claim, server)
+func (r *ServerClaimSchedulerReconciler) bind(ctx context.Context, claim *metalv1alpha1.ServerClaim, server *metalv1alpha1.Server) error {
+	base := claim.DeepCopy()
+	claim.Spec.ServerRef = &metalv1alpha1.LocalObjectReference{
+		Name: server.Name,
 	}
-
-	// A server may already carry this claim's ref, e.g. when the reconciler crashed
-	// between claiming it and recording the binding. This lookup is label-independent
-	// on purpose: a server whose labels changed mid-binding must still be found so its
-	// ownership can be confirmed.
-	claimedList := &metalv1alpha1.ServerList{}
-	if err := r.List(ctx, claimedList, client.MatchingFields{serverClaimRefField: claim.Namespace + "/" + claim.Name}); err != nil {
-		return nil, err
+	if err := r.Patch(ctx, claim, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
+		return fmt.Errorf("binding claim: %w", err)
 	}
-	if len(claimedList.Items) > 0 {
-		// Re-fetch from the API server to confirm this claim still owns it.
-		// The list above is cached and may be stale.
-		fresh := claimedList.Items[0].DeepCopy()
-		if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(fresh), fresh); err != nil {
-			return nil, client.IgnoreNotFound(err)
-		}
-		if ref := fresh.Spec.ServerClaimRef; ref == nil || ref.Name != claim.Name || ref.Namespace != claim.Namespace {
-			return nil, nil
-		}
-		return fresh, nil
-	}
-
-	var listOpts []client.ListOption
-	if claim.Spec.ServerSelector != nil {
-		selector, err := metav1.LabelSelectorAsSelector(claim.Spec.ServerSelector)
-		if err != nil {
-			return nil, err
-		}
-		listOpts = append(listOpts, client.MatchingLabelsSelector{Selector: selector})
-	}
-	serverList := &metalv1alpha1.ServerList{}
-	if err := r.List(ctx, serverList, listOpts...); err != nil {
-		return nil, err
-	}
-
-	var selectedServer *metalv1alpha1.Server
-	for i := range serverList.Items {
-		if r.isServerClaimable(ctx, &serverList.Items[i], claim) {
-			selectedServer = &serverList.Items[i]
-			break
-		}
-	}
-	if selectedServer == nil {
-		return nil, nil
-	}
-	log.V(1).Info("Matching server found", "Server", selectedServer.Name)
-	return r.tryClaimServer(ctx, claim, selectedServer)
-}
-
-func (r *ServerClaimSchedulerReconciler) tryClaimServer(ctx context.Context, claim *metalv1alpha1.ServerClaim, server *metalv1alpha1.Server) (*metalv1alpha1.Server, error) {
-	// Re-fetch the selected server directly from the API server before claiming.
-	// The server may come from the informer cache; a concurrent reconciler may have
-	// already claimed or changed the server since then. Re-fetching here ensures
-	// isServerClaimable and ensureObjectRefForServer act on consistent state.
-	if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(server), server); err != nil {
-		return nil, client.IgnoreNotFound(err)
-	}
-	if !r.isServerClaimable(ctx, server, claim) {
-		return nil, nil
-	}
-
-	// ensureObjectRefForServer uses optimistic locking on the patch, so it will
-	// not overwrite a claim that was set between our re-fetch and the write.
-	if err := r.ensureObjectRefForServer(ctx, claim, server); err != nil {
-		return nil, err
-	}
-	// If another reconciler won the optimistic-lock race, the ref will point to
-	// their claim. Return an error to requeue with backoff so this claim retries.
-	if ref := server.Spec.ServerClaimRef; ref == nil || ref.Name != claim.Name || ref.Namespace != claim.Namespace {
-		return nil, fmt.Errorf("server %s was claimed concurrently, will retry", server.Name)
-	}
-	return server, nil
-}
-
-func (r *ServerClaimSchedulerReconciler) ensureObjectRefForServer(ctx context.Context, claim *metalv1alpha1.ServerClaim, server *metalv1alpha1.Server) error {
-	log := ctrl.LoggerFrom(ctx)
-
-	if server.Spec.ServerClaimRef != nil {
-		log.V(1).Info("Server already claimed", "Server", server.Name, "Claim", server.Spec.ServerClaimRef.Name)
-		return nil
-	}
-
-	serverBase := server.DeepCopy()
-	server.Spec.ServerClaimRef = &metalv1alpha1.ImmutableObjectReference{
-		Namespace: claim.Namespace,
-		Name:      claim.Name,
-	}
-	if err := r.Patch(ctx, server, client.MergeFromWithOptions(serverBase, client.MergeFromWithOptimisticLock{})); err != nil {
-		return fmt.Errorf("failed to patch claim ref for server: %w", err)
-	}
-	log.V(1).Info("Patched ServerClaim reference on Server", "Server", server.Name, "ServerClaimRef", claim.Name)
 	return nil
 }
 
-func (r *ServerClaimSchedulerReconciler) patchServerRef(ctx context.Context, claim *metalv1alpha1.ServerClaim, server *metalv1alpha1.Server) (bool, error) {
-	if claim.Spec.ServerRef == nil {
-		claimBase := claim.DeepCopy()
-		claim.Spec.ServerRef = &v1.LocalObjectReference{Name: server.Name}
-		controllerutil.AddFinalizer(claim, serverClaimFinalizer)
-		if err := r.Patch(ctx, claim, client.MergeFrom(claimBase)); err != nil {
-			return false, err
-		}
-		return true, nil
-	}
-
-	if claim.Spec.ServerRef.Name == server.Name {
-		return false, nil
-	}
-
-	return false, fmt.Errorf("failed to patch server ref for claim: server reference is immutable")
-}
-
-func (r *ServerClaimSchedulerReconciler) isServerClaimable(ctx context.Context, server *metalv1alpha1.Server, claim *metalv1alpha1.ServerClaim) bool {
-	log := ctrl.LoggerFrom(ctx)
-	if claimRef := server.Spec.ServerClaimRef; claimRef != nil && (claimRef.Name != claim.Name || claimRef.Namespace != claim.Namespace) {
-		log.V(1).Info("Server claim ref does not match ServerClaim", "Server", server.Name, "ServerClaimRef", fmt.Sprintf("%s/%s", claimRef.Namespace, claimRef.Name))
-		return false
-	}
-	if server.Status.State != metalv1alpha1.ServerStateAvailable {
-		log.V(1).Info("Server not in a claimable state", "Server", server.Name, "ServerState", server.Status.State)
+func (r *ServerClaimSchedulerReconciler) isServerClaimable(info *ServerInfo) bool {
+	server := info.Server()
+	if !server.DeletionTimestamp.IsZero() {
 		return false
 	}
 	if server.Spec.Unclaimable {
-		log.V(1).Info("Server is cordoned", "Server", server.Name, "ServerClaim", claim.Name)
 		return false
 	}
-	if server.Status.PowerState != metalv1alpha1.ServerOffPowerState {
-		log.V(1).Info("Server is not powered off", "Server", server.Name, "PowerState", server.Status.PowerState)
+	if server.Status.State != metalv1alpha1.ServerStateAvailable {
 		return false
 	}
-	if !tolerates(server.Spec.Taints, claim.Spec.Tolerations) {
-		log.V(1).Info("Server taints not tolerated by ServerClaim", "Server", server.Name, "ServerClaim", claim.Name)
+	if isServerParked(server) {
+		return false
+	}
+	if server.Spec.ServerClaimRef != nil {
 		return false
 	}
 	return true
 }
 
-func patchServerClaimPhase(ctx context.Context, c client.Client, claim *metalv1alpha1.ServerClaim, phase metalv1alpha1.Phase) (bool, error) {
+func (r *ServerClaimSchedulerReconciler) patchClaimPhase(
+	ctx context.Context,
+	c client.Client,
+	claim *metalv1alpha1.ServerClaim,
+	phase metalv1alpha1.Phase,
+) (bool, error) {
 	if claim.Status.Phase == phase {
 		return false, nil
 	}
 	claimBase := claim.DeepCopy()
 	claim.Status.Phase = phase
-	// Optimistic lock: concurrent reconciles may hold a stale claim copy; the
-	// loser must conflict and requeue instead of overwriting a newer phase.
 	if err := c.Status().Patch(ctx, claim, client.MergeFromWithOptions(claimBase, client.MergeFromWithOptimisticLock{})); err != nil {
 		return false, fmt.Errorf("failed to patch server claim phase: %w", err)
 	}
 	return true, nil
 }
 
-func isUnscheduledServerClaim(object client.Object) bool {
-	claim := object.(*metalv1alpha1.ServerClaim)
-	return claim.Spec.ServerRef == nil || claim.Status.Phase != metalv1alpha1.PhaseBound
+func (r *ServerClaimSchedulerReconciler) claimIsAssigned() predicate.Predicate {
+	return predicate.NewPredicateFuncs(func(obj client.Object) bool {
+		claim := obj.(*metalv1alpha1.ServerClaim)
+		return claim.Spec.ServerRef != nil
+	})
+}
+
+func (r *ServerClaimSchedulerReconciler) claimIsNotAssigned() predicate.Predicate {
+	return predicate.NewPredicateFuncs(func(obj client.Object) bool {
+		claim := obj.(*metalv1alpha1.ServerClaim)
+		return claim.Spec.ServerRef == nil
+	})
+}
+
+func (r *ServerClaimSchedulerReconciler) handleAssignedClaim() handler.EventHandler {
+	return handler.Funcs{
+		CreateFunc: func(ctx context.Context, evt event.CreateEvent, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			claim := evt.Object.(*metalv1alpha1.ServerClaim)
+			r.cache.AddClaim(claim)
+		},
+		UpdateFunc: func(ctx context.Context, evt event.UpdateEvent, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			claim := evt.ObjectNew.(*metalv1alpha1.ServerClaim)
+			if claim.Spec.ServerRef == nil {
+				return
+			}
+
+			r.cache.AddClaim(claim)
+		},
+		DeleteFunc: func(ctx context.Context, evt event.DeleteEvent, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			claim := evt.Object.(*metalv1alpha1.ServerClaim)
+			r.cache.RemoveClaim(claim)
+		},
+	}
+}
+
+func (r *ServerClaimSchedulerReconciler) handleServer() handler.EventHandler {
+	return handler.Funcs{
+		CreateFunc: func(ctx context.Context, evt event.CreateEvent, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			server := evt.Object.(*metalv1alpha1.Server)
+			r.cache.AddServer(server)
+			r.enqueueUnscheduledClaims(ctx, queue)
+		},
+		UpdateFunc: func(ctx context.Context, evt event.UpdateEvent, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			server := evt.ObjectNew.(*metalv1alpha1.Server)
+			r.cache.AddServer(server)
+			r.enqueueUnscheduledClaims(ctx, queue)
+		},
+		DeleteFunc: func(ctx context.Context, evt event.DeleteEvent, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			server := evt.Object.(*metalv1alpha1.Server)
+			r.cache.RemoveServer(server)
+		},
+	}
+}
+
+func (r *ServerClaimSchedulerReconciler) enqueueUnscheduledClaims(
+	ctx context.Context,
+	queue workqueue.TypedRateLimitingInterface[reconcile.Request],
+) {
+	log := logf.FromContext(ctx)
+	claimList := &metalv1alpha1.ServerClaimList{}
+	if err := r.List(ctx, claimList,
+		client.MatchingFields{serverRefField: ""},
+	); err != nil {
+		log.Error(err, "Listing machine pools")
+		return
+	}
+
+	for _, claim := range claimList.Items {
+		if !claim.DeletionTimestamp.IsZero() {
+			continue
+		}
+		if claim.Spec.ServerRef != nil {
+			continue
+		}
+		queue.Add(ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&claim)})
+	}
 }
 
 // SetupWithManager sets up the controller with the Manager.
@@ -269,51 +325,21 @@ func (r *ServerClaimSchedulerReconciler) SetupWithManager(mgr ctrl.Manager) erro
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("serverclaim-scheduler").
 		WithOptions(controller.Options{
-			MaxConcurrentReconciles: r.MaxConcurrentReconciles,
+			// Only a single concurrent reconcile since it is serialized on the scheduling algorithm's node fitting.
+			MaxConcurrentReconciles: 1,
 		}).
-		For(&metalv1alpha1.ServerClaim{}, builder.WithPredicates(predicate.NewPredicateFuncs(isUnscheduledServerClaim))).
-		Watches(&metalv1alpha1.Server{}, r.enqueueUnboundServerClaims(), builder.WithPredicates(serverClaimabilityChanged())).
+		For(
+			&metalv1alpha1.ServerClaim{},
+			builder.WithPredicates(r.claimIsNotAssigned()),
+		).
+		Watches(
+			&metalv1alpha1.ServerClaim{},
+			r.handleAssignedClaim(),
+			builder.WithPredicates(r.claimIsAssigned()),
+		).
+		Watches(
+			&metalv1alpha1.Server{},
+			r.handleServer(),
+		).
 		Complete(r)
-}
-
-func serverClaimabilityChanged() predicate.Funcs {
-	return predicate.Funcs{
-		UpdateFunc: func(e event.UpdateEvent) bool {
-			oldServer, ok := e.ObjectOld.(*metalv1alpha1.Server)
-			if !ok {
-				return false
-			}
-			newServer, ok := e.ObjectNew.(*metalv1alpha1.Server)
-			if !ok {
-				return false
-			}
-			return oldServer.Generation != newServer.Generation ||
-				!maps.Equal(oldServer.Labels, newServer.Labels) ||
-				oldServer.Status.State != newServer.Status.State ||
-				oldServer.Status.PowerState != newServer.Status.PowerState
-		},
-	}
-}
-
-func (r *ServerClaimSchedulerReconciler) enqueueUnboundServerClaims() handler.EventHandler {
-	return handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, object client.Object) []reconcile.Request {
-		log := ctrl.LoggerFrom(ctx)
-
-		server := object.(*metalv1alpha1.Server)
-
-		var req []reconcile.Request
-		claimList := &metalv1alpha1.ServerClaimList{}
-		if err := r.List(ctx, claimList); err != nil {
-			log.Error(err, "Failed to list ServerClaims")
-			return nil
-		}
-		for _, claim := range claimList.Items {
-			if claim.Spec.ServerRef == nil || claim.Spec.ServerRef.Name == server.Name {
-				req = append(req, reconcile.Request{
-					NamespacedName: types.NamespacedName{Namespace: claim.Namespace, Name: claim.Name},
-				})
-			}
-		}
-		return req
-	})
 }

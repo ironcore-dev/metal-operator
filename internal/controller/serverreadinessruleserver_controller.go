@@ -87,7 +87,7 @@ func (r *ServerReadinessRuleServerReconciler) Reconcile(ctx context.Context, req
 		modified = addTaint(server, rule.Spec.Taint) || modified
 	}
 	if !modified {
-		log.V(1).Info("Server was not modified")
+		log.V(5).Info("Server was not modified")
 		return ctrl.Result{}, nil
 	}
 

@@ -7,7 +7,6 @@ package v1alpha1
 
 import (
 	apiv1alpha1 "github.com/ironcore-dev/metal-operator/api/v1alpha1"
-	v1 "k8s.io/api/core/v1"
 )
 
 // ServerSpecApplyConfiguration represents a declarative configuration of the ServerSpec type for use
@@ -17,10 +16,14 @@ import (
 type ServerSpecApplyConfiguration struct {
 	// SystemUUID is the unique identifier for the server.
 	SystemUUID *string `json:"systemUUID,omitempty"`
-	// SystemURI is the unique URI for the server resource in REDFISH API.
-	SystemURI *string `json:"systemURI,omitempty"`
-	// IndicatorLED specifies the desired state of the server's indicator LED.
-	IndicatorLED *apiv1alpha1.IndicatorLED `json:"indicatorLED,omitempty"`
+	// Architecture is the architecture of the server.
+	Architecture *string `json:"architecture,omitempty"`
+	// Power is the desired power state of the server.
+	Power *apiv1alpha1.Power `json:"power,omitempty"`
+	// BootMode is a specific boot mode to use for the server.
+	BootMode *apiv1alpha1.BootMode `json:"bootMode,omitempty"`
+	// SupportedBootModes specifies the boot modes supported by the server.
+	SupportedBootModes []apiv1alpha1.BootMode `json:"supportedBootModes,omitempty"`
 	// ReclaimPolicy specifies how the server is reclaimed after use.
 	// Can be
 	// - Recycle (default), immediately transitioning the server to `Available` after use.
@@ -28,16 +31,9 @@ type ServerSpecApplyConfiguration struct {
 	// transitioning to `Available` once `spec.serverClaimRef` is removed.
 	ReclaimPolicy *apiv1alpha1.ServerReclaimPolicy `json:"reclaimPolicy,omitempty"`
 	// ServerClaimRef is a reference to a ServerClaim object that claims this server.
-	ServerClaimRef *ImmutableObjectReferenceApplyConfiguration `json:"serverClaimRef,omitempty"`
-	// BMCRef is a reference to the BMC object associated with this server.
-	BMCRef *v1.LocalObjectReference `json:"bmcRef,omitempty"`
+	ServerClaimRef *NamespacedUIDReferenceApplyConfiguration `json:"serverClaimRef,omitempty"`
 	// BMC contains the access details for the BMC.
 	BMC *BMCAccessApplyConfiguration `json:"bmc,omitempty"`
-	// BootConfigurationRef is a reference to a BootConfiguration object that specifies
-	// the boot configuration for this server.
-	BootConfigurationRef *ObjectReferenceApplyConfiguration `json:"bootConfigurationRef,omitempty"`
-	// BootOrder specifies the boot order of the server.
-	BootOrder []BootOrderApplyConfiguration `json:"bootOrder,omitempty"`
 	// Taints control which ServerClaims can be bound to this server.
 	Taints []TaintApplyConfiguration `json:"taints,omitempty"`
 	// Unclaimable, when true, prevents new ServerClaims from being bound to
@@ -59,19 +55,37 @@ func (b *ServerSpecApplyConfiguration) WithSystemUUID(value string) *ServerSpecA
 	return b
 }
 
-// WithSystemURI sets the SystemURI field in the declarative configuration to the given value
+// WithArchitecture sets the Architecture field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the SystemURI field is set to the value of the last call.
-func (b *ServerSpecApplyConfiguration) WithSystemURI(value string) *ServerSpecApplyConfiguration {
-	b.SystemURI = &value
+// If called multiple times, the Architecture field is set to the value of the last call.
+func (b *ServerSpecApplyConfiguration) WithArchitecture(value string) *ServerSpecApplyConfiguration {
+	b.Architecture = &value
 	return b
 }
 
-// WithIndicatorLED sets the IndicatorLED field in the declarative configuration to the given value
+// WithPower sets the Power field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the IndicatorLED field is set to the value of the last call.
-func (b *ServerSpecApplyConfiguration) WithIndicatorLED(value apiv1alpha1.IndicatorLED) *ServerSpecApplyConfiguration {
-	b.IndicatorLED = &value
+// If called multiple times, the Power field is set to the value of the last call.
+func (b *ServerSpecApplyConfiguration) WithPower(value apiv1alpha1.Power) *ServerSpecApplyConfiguration {
+	b.Power = &value
+	return b
+}
+
+// WithBootMode sets the BootMode field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the BootMode field is set to the value of the last call.
+func (b *ServerSpecApplyConfiguration) WithBootMode(value apiv1alpha1.BootMode) *ServerSpecApplyConfiguration {
+	b.BootMode = &value
+	return b
+}
+
+// WithSupportedBootModes adds the given value to the SupportedBootModes field in the declarative configuration
+// and returns the receiver, so that objects can be build by chaining "With" function invocations.
+// If called multiple times, values provided by each call will be appended to the SupportedBootModes field.
+func (b *ServerSpecApplyConfiguration) WithSupportedBootModes(values ...apiv1alpha1.BootMode) *ServerSpecApplyConfiguration {
+	for i := range values {
+		b.SupportedBootModes = append(b.SupportedBootModes, values[i])
+	}
 	return b
 }
 
@@ -86,16 +100,8 @@ func (b *ServerSpecApplyConfiguration) WithReclaimPolicy(value apiv1alpha1.Serve
 // WithServerClaimRef sets the ServerClaimRef field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
 // If called multiple times, the ServerClaimRef field is set to the value of the last call.
-func (b *ServerSpecApplyConfiguration) WithServerClaimRef(value *ImmutableObjectReferenceApplyConfiguration) *ServerSpecApplyConfiguration {
+func (b *ServerSpecApplyConfiguration) WithServerClaimRef(value *NamespacedUIDReferenceApplyConfiguration) *ServerSpecApplyConfiguration {
 	b.ServerClaimRef = value
-	return b
-}
-
-// WithBMCRef sets the BMCRef field in the declarative configuration to the given value
-// and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the BMCRef field is set to the value of the last call.
-func (b *ServerSpecApplyConfiguration) WithBMCRef(value v1.LocalObjectReference) *ServerSpecApplyConfiguration {
-	b.BMCRef = &value
 	return b
 }
 
@@ -104,27 +110,6 @@ func (b *ServerSpecApplyConfiguration) WithBMCRef(value v1.LocalObjectReference)
 // If called multiple times, the BMC field is set to the value of the last call.
 func (b *ServerSpecApplyConfiguration) WithBMC(value *BMCAccessApplyConfiguration) *ServerSpecApplyConfiguration {
 	b.BMC = value
-	return b
-}
-
-// WithBootConfigurationRef sets the BootConfigurationRef field in the declarative configuration to the given value
-// and returns the receiver, so that objects can be built by chaining "With" function invocations.
-// If called multiple times, the BootConfigurationRef field is set to the value of the last call.
-func (b *ServerSpecApplyConfiguration) WithBootConfigurationRef(value *ObjectReferenceApplyConfiguration) *ServerSpecApplyConfiguration {
-	b.BootConfigurationRef = value
-	return b
-}
-
-// WithBootOrder adds the given value to the BootOrder field in the declarative configuration
-// and returns the receiver, so that objects can be build by chaining "With" function invocations.
-// If called multiple times, values provided by each call will be appended to the BootOrder field.
-func (b *ServerSpecApplyConfiguration) WithBootOrder(values ...*BootOrderApplyConfiguration) *ServerSpecApplyConfiguration {
-	for i := range values {
-		if values[i] == nil {
-			panic("nil value passed to WithBootOrder")
-		}
-		b.BootOrder = append(b.BootOrder, *values[i])
-	}
 	return b
 }
 

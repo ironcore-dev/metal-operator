@@ -28,7 +28,6 @@ func NewCommand() *cobra.Command {
 		Short: "CLI client for metal-operator",
 		Args:  cobra.NoArgs,
 	}
-	root.AddCommand(NewMoveCommand())
 	root.AddCommand(NewConsoleCommand())
 	root.AddCommand(NewVisualizationCommand())
 	root.AddCommand(NewCordonCommand())

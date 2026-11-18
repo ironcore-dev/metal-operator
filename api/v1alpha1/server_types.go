@@ -4,7 +4,6 @@
 package v1alpha1
 
 import (
-	v1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -19,6 +18,9 @@ const (
 
 	// PowerOff indicates that the device is powered off.
 	PowerOff Power = "Off"
+)
+
+const (
 
 	// LabelLocation is the label key for the user-defined location identifier (e.g. FRA-DC5-3F).
 	LabelLocation = MetadataKeyPrefix + "location"
@@ -33,60 +35,31 @@ const (
 	LabelHeight = MetadataKeyPrefix + "height"
 )
 
-// ServerPowerState defines the possible power states for a server.
-type ServerPowerState string
-
-const (
-	// ServerOnPowerState indicates that the system is powered on.
-	ServerOnPowerState ServerPowerState = "On"
-
-	// ServerOffPowerState indicates that the system is powered off, although some components may
-	// continue to have auxiliary power such as the management controller.
-	ServerOffPowerState ServerPowerState = "Off"
-
-	// ServerPausedPowerState indicates that the system is paused.
-	ServerPausedPowerState ServerPowerState = "Paused"
-
-	// ServerPoweringOnPowerState indicates a temporary state between Off and On.
-	// This temporary state can be very short.
-	ServerPoweringOnPowerState ServerPowerState = "PoweringOn"
-
-	// ServerPoweringOffPowerState indicates a temporary state between On and Off.
-	// The power off action can take time while the OS is in the shutdown process.
-	ServerPoweringOffPowerState ServerPowerState = "PoweringOff"
-)
+type BMCRedfish struct {
+	Address string `json:"address"`
+	// CredentialsRef references a secret containing username & password to connect to the BMC.
+	CredentialsRef *ObjectReference `json:"credentialsRef,omitempty"`
+}
 
 // BMCAccess defines the access details for the BMC.
 type BMCAccess struct {
-	// Protocol specifies the protocol to be used for communicating with the BMC.
-	// +required
-	Protocol Protocol `json:"protocol"`
-
-	// Address is the address of the BMC.
-	// +required
-	Address string `json:"address"`
-
-	// BMCSecretRef is a reference to the BMCSecret object that contains the credentials
-	// required to access the BMC.
-	// +required
-	BMCSecretRef v1.LocalObjectReference `json:"bmcSecretRef"`
-}
-
-// BootOrder represents the boot order of the server.
-type BootOrder struct {
-	// Name is the name of the boot device.
-	Name string `json:"name"`
-	// Priority is the priority of the boot device.
-	Priority int `json:"priority"`
-	// Device is the device to boot from.
-	Device string `json:"device"`
+	// Redfish establishes BMC access via redfish.
+	Redfish *BMCRedfish `json:"redfish,omitempty"`
 }
 
 type ServerReclaimPolicy string
 
 const (
-	ServerReclaimPolicyRecycle ServerReclaimPolicy = "Recycle"
-	ServerReclaimPolicyRetain  ServerReclaimPolicy = "Retain"
+	ServerReclaimPolicyReuse  ServerReclaimPolicy = "Reuse"
+	ServerReclaimPolicyRetain ServerReclaimPolicy = "Retain"
+)
+
+type BootMode string
+
+const (
+	BootModeEFI  BootMode = "EFI"
+	BootModeISO  BootMode = "ISO"
+	BootModeIPXE BootMode = "IPXE"
 )
 
 // ServerSpec defines the desired state of a Server.
@@ -95,43 +68,37 @@ type ServerSpec struct {
 	// +required
 	SystemUUID string `json:"systemUUID"`
 
-	// SystemURI is the unique URI for the server resource in REDFISH API.
-	SystemURI string `json:"systemURI,omitempty"`
+	// Architecture is the architecture of the server.
+	// +required
+	Architecture string `json:"architecture"`
 
-	// IndicatorLED specifies the desired state of the server's indicator LED.
-	// +optional
-	IndicatorLED IndicatorLED `json:"indicatorLED,omitempty"`
+	// Power is the desired power state of the server.
+	// +kubebuilder:default=Off
+	Power Power `json:"power"`
+
+	// BootMode is a specific boot mode to use for the server.
+	BootMode *BootMode `json:"bootMode,omitempty"`
+
+	// SupportedBootModes specifies the boot modes supported by the server.
+	SupportedBootModes []BootMode `json:"supportedBootModes,omitempty"`
 
 	// ReclaimPolicy specifies how the server is reclaimed after use.
 	// Can be
 	// - Recycle (default), immediately transitioning the server to `Available` after use.
 	// - Retain, transitioning the server to `Released` after use, leaving `spec.serverClaimRef` set,
 	//   transitioning to `Available` once `spec.serverClaimRef` is removed.
-	// +kubebuilder:default=Recycle
-	// +kubebuilder:validation:Enum=Recycle;Retain
+	// +kubebuilder:default=Reuse
+	// +kubebuilder:validation:Enum=Reuse;Retain
 	ReclaimPolicy ServerReclaimPolicy `json:"reclaimPolicy,omitempty"`
 
 	// ServerClaimRef is a reference to a ServerClaim object that claims this server.
 	// +kubebuilder:validation:Optional
 	// +optional
-	ServerClaimRef *ImmutableObjectReference `json:"serverClaimRef,omitempty"`
-
-	// BMCRef is a reference to the BMC object associated with this server.
-	// +optional
-	BMCRef *v1.LocalObjectReference `json:"bmcRef,omitempty"`
+	ServerClaimRef *NamespacedUIDReference `json:"serverClaimRef,omitempty"`
 
 	// BMC contains the access details for the BMC.
 	// +optional
 	BMC *BMCAccess `json:"bmc,omitempty"`
-
-	// BootConfigurationRef is a reference to a BootConfiguration object that specifies
-	// the boot configuration for this server.
-	// +optional
-	BootConfigurationRef *ObjectReference `json:"bootConfigurationRef,omitempty"`
-
-	// BootOrder specifies the boot order of the server.
-	// +optional
-	BootOrder []BootOrder `json:"bootOrder,omitempty"`
 
 	// Taints control which ServerClaims can be bound to this server.
 	// +optional
@@ -151,8 +118,8 @@ const (
 	// ServerStateAvailable indicates that the server is available for use.
 	ServerStateAvailable ServerState = "Available"
 
-	// ServerStateReserved indicates that the server is reserved for a specific use or user.
-	ServerStateReserved ServerState = "Reserved"
+	// ServerStateBound indicates that the server is bound to a specific claim.
+	ServerStateBound ServerState = "Bound"
 
 	// ServerStateReleased indicates that the server is released after use.
 	ServerStateReleased ServerState = "Released"
@@ -193,8 +160,7 @@ const (
 	StorageStateAbsent StorageState = "Absent"
 )
 
-// ServerStatus defines the observed state of Server.
-type ServerStatus struct {
+type ServerInfo struct {
 	// Manufacturer is the name of the server manufacturer.
 	// +optional
 	Manufacturer string `json:"manufacturer,omitempty"`
@@ -213,30 +179,37 @@ type ServerStatus struct {
 	// SerialNumber is the serial number of the server.
 	// +optional
 	SerialNumber string `json:"serialNumber,omitempty"`
+}
 
-	// PowerState represents the current power state of the server.
-	// +optional
-	PowerState ServerPowerState `json:"powerState,omitempty"`
+type ResourceList map[ResourceName]resource.Quantity
 
-	// IndicatorLED specifies the current state of the server's indicator LED.
-	// +optional
-	IndicatorLED IndicatorLED `json:"indicatorLED,omitempty"`
+type ResourceName string
+
+const (
+	// ResourceCPU reports the number of CPU cores.
+	ResourceCPU ResourceName = "cpu"
+	// ResourceMemory reports the bytes of memory.
+	ResourceMemory ResourceName = "memory"
+	// ResourceStorage reports the storage size in bytes.
+	ResourceStorage ResourceName = "storage"
+)
+
+// ServerStatus defines the observed state of Server.
+type ServerStatus struct {
+	// ObservedGeneration is the generation observed by the server.
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
+	// Power represents the current power state of the server.
+	Power PowerState `json:"power,omitempty"`
 
 	// State represents the current state of the server.
-	// +optional
 	State ServerState `json:"state,omitempty"`
 
-	// TotalSystemMemory is the total amount of memory in bytes available on the server.
-	// +optional
-	TotalSystemMemory *resource.Quantity `json:"totalSystemMemory,omitempty"`
+	// Capacity reports the capacity of the server.
+	Capacity ResourceList `json:"capacity,omitempty"`
 
-	// Processors is a list of Processors associated with the server.
-	// +optional
-	Processors []Processor `json:"processors,omitempty"`
-
-	// Storages is a list of storages associated with the server.
-	// +optional
-	Storages []Storage `json:"storages,omitempty"`
+	// Info reports additional information about the server.
+	Info ServerInfo `json:"info,omitempty"`
 
 	// Conditions represents the latest available observations of the server's current state.
 	// +patchStrategy=merge
@@ -361,13 +334,12 @@ type Storage struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Cluster,shortName=srv
 // +kubebuilder:printcolumn:name="SystemUUID",type=string,JSONPath=`.spec.systemUUID`
-// +kubebuilder:printcolumn:name="Manufacturer",type=string,JSONPath=`.status.manufacturer`
-// +kubebuilder:printcolumn:name="Model",type=string,JSONPath=`.status.model`
-// +kubebuilder:printcolumn:name="Memory",type=string,JSONPath=`.status.totalSystemMemory`
-// +kubebuilder:printcolumn:name="SKU",type=string,JSONPath=`.status.sku`,priority=100
-// +kubebuilder:printcolumn:name="SerialNumber",type=string,JSONPath=`.status.serialNumber`,priority=100
+// +kubebuilder:printcolumn:name="Manufacturer",type=string,JSONPath=`.status.info.manufacturer`
+// +kubebuilder:printcolumn:name="Model",type=string,JSONPath=`.status.info.model`
+// +kubebuilder:printcolumn:name="Memory",type=string,JSONPath=`.status.capacity.memory`
+// +kubebuilder:printcolumn:name="SKU",type=string,JSONPath=`.status.info.sku`,priority=100
+// +kubebuilder:printcolumn:name="SerialNumber",type=string,JSONPath=`.status.info.serialNumber`,priority=100
 // +kubebuilder:printcolumn:name="PowerState",type=string,JSONPath=`.status.powerState`
-// +kubebuilder:printcolumn:name="IndicatorLED",type=string,JSONPath=`.status.indicatorLED`,priority=100
 // +kubebuilder:printcolumn:name="State",type=string,JSONPath=`.status.state`
 // +kubebuilder:printcolumn:name="Unclaimable",type=boolean,JSONPath=`.spec.unclaimable`,priority=100
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`

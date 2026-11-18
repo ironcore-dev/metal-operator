@@ -7,8 +7,7 @@ package v1alpha1
 
 import (
 	apiv1alpha1 "github.com/ironcore-dev/metal-operator/api/v1alpha1"
-	v1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/client-go/applyconfigurations/meta/v1"
+	v1 "k8s.io/client-go/applyconfigurations/meta/v1"
 )
 
 // ServerClaimSpecApplyConfiguration represents a declarative configuration of the ServerClaimSpec type for use
@@ -19,18 +18,24 @@ type ServerClaimSpecApplyConfiguration struct {
 	// Power specifies the desired power state of the server.
 	Power *apiv1alpha1.Power `json:"power,omitempty"`
 	// ServerRef is a reference to a specific server to be claimed.
-	ServerRef *v1.LocalObjectReference `json:"serverRef,omitempty"`
+	ServerRef *LocalObjectReferenceApplyConfiguration `json:"serverRef,omitempty"`
 	// ServerSelector specifies a label selector to identify the server to be claimed.
-	ServerSelector *metav1.LabelSelectorApplyConfiguration `json:"serverSelector,omitempty"`
+	ServerSelector *v1.LabelSelectorApplyConfiguration `json:"serverSelector,omitempty"`
 	// IgnitionSecretRef is a reference to the Secret object that contains
 	// the ignition configuration for the server.
-	IgnitionSecretRef *v1.LocalObjectReference `json:"ignitionSecretRef,omitempty"`
+	IgnitionSecretRef *LocalObjectReferenceApplyConfiguration `json:"ignitionSecretRef,omitempty"`
 	// UserDataRef references a Secret in the same namespace as this ServerClaim
 	// containing user-data exposed to the claimed server via the metaldata
 	// service. The referenced Secret must be of type metal.ironcore.dev/user-data.
-	UserDataRef *v1.LocalObjectReference `json:"userDataRef,omitempty"`
+	UserDataRef *LocalObjectKeyReferenceApplyConfiguration `json:"userDataRef,omitempty"`
 	// Image specifies the boot image to be used for the server.
 	Image *string `json:"image,omitempty"`
+	// Cmdline overrides the kernel command line of the image.
+	// Only applicable for direct images.
+	Cmdline *string `json:"cmdline,omitempty"`
+	// Args overrides the args of the image.
+	// Only applicable for direct images.
+	Args *string `json:"args,omitempty"`
 	// Tolerations allow a ServerClaim to bind to a Server with matching taints.
 	Tolerations []TolerationApplyConfiguration `json:"tolerations,omitempty"`
 }
@@ -52,15 +57,15 @@ func (b *ServerClaimSpecApplyConfiguration) WithPower(value apiv1alpha1.Power) *
 // WithServerRef sets the ServerRef field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
 // If called multiple times, the ServerRef field is set to the value of the last call.
-func (b *ServerClaimSpecApplyConfiguration) WithServerRef(value v1.LocalObjectReference) *ServerClaimSpecApplyConfiguration {
-	b.ServerRef = &value
+func (b *ServerClaimSpecApplyConfiguration) WithServerRef(value *LocalObjectReferenceApplyConfiguration) *ServerClaimSpecApplyConfiguration {
+	b.ServerRef = value
 	return b
 }
 
 // WithServerSelector sets the ServerSelector field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
 // If called multiple times, the ServerSelector field is set to the value of the last call.
-func (b *ServerClaimSpecApplyConfiguration) WithServerSelector(value *metav1.LabelSelectorApplyConfiguration) *ServerClaimSpecApplyConfiguration {
+func (b *ServerClaimSpecApplyConfiguration) WithServerSelector(value *v1.LabelSelectorApplyConfiguration) *ServerClaimSpecApplyConfiguration {
 	b.ServerSelector = value
 	return b
 }
@@ -68,16 +73,16 @@ func (b *ServerClaimSpecApplyConfiguration) WithServerSelector(value *metav1.Lab
 // WithIgnitionSecretRef sets the IgnitionSecretRef field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
 // If called multiple times, the IgnitionSecretRef field is set to the value of the last call.
-func (b *ServerClaimSpecApplyConfiguration) WithIgnitionSecretRef(value v1.LocalObjectReference) *ServerClaimSpecApplyConfiguration {
-	b.IgnitionSecretRef = &value
+func (b *ServerClaimSpecApplyConfiguration) WithIgnitionSecretRef(value *LocalObjectReferenceApplyConfiguration) *ServerClaimSpecApplyConfiguration {
+	b.IgnitionSecretRef = value
 	return b
 }
 
 // WithUserDataRef sets the UserDataRef field in the declarative configuration to the given value
 // and returns the receiver, so that objects can be built by chaining "With" function invocations.
 // If called multiple times, the UserDataRef field is set to the value of the last call.
-func (b *ServerClaimSpecApplyConfiguration) WithUserDataRef(value v1.LocalObjectReference) *ServerClaimSpecApplyConfiguration {
-	b.UserDataRef = &value
+func (b *ServerClaimSpecApplyConfiguration) WithUserDataRef(value *LocalObjectKeyReferenceApplyConfiguration) *ServerClaimSpecApplyConfiguration {
+	b.UserDataRef = value
 	return b
 }
 
@@ -86,6 +91,22 @@ func (b *ServerClaimSpecApplyConfiguration) WithUserDataRef(value v1.LocalObject
 // If called multiple times, the Image field is set to the value of the last call.
 func (b *ServerClaimSpecApplyConfiguration) WithImage(value string) *ServerClaimSpecApplyConfiguration {
 	b.Image = &value
+	return b
+}
+
+// WithCmdline sets the Cmdline field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Cmdline field is set to the value of the last call.
+func (b *ServerClaimSpecApplyConfiguration) WithCmdline(value string) *ServerClaimSpecApplyConfiguration {
+	b.Cmdline = &value
+	return b
+}
+
+// WithArgs sets the Args field in the declarative configuration to the given value
+// and returns the receiver, so that objects can be built by chaining "With" function invocations.
+// If called multiple times, the Args field is set to the value of the last call.
+func (b *ServerClaimSpecApplyConfiguration) WithArgs(value string) *ServerClaimSpecApplyConfiguration {
+	b.Args = &value
 	return b
 }
 

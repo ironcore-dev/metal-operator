@@ -8,8 +8,35 @@ import (
 	"net/netip"
 
 	v1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/runtime"
 )
+
+type LocalObjectReference struct {
+	Name string `json:"name"`
+}
+
+type TypedLocalObjectReference struct {
+	// APIGroup is the group for the resource being referenced.
+	APIGroup *string
+	// Kind is the type of resource being referenced
+	Kind string
+	// Name is the name of resource being referenced
+	Name string
+}
+
+// LocalObjectKeyReference is a reference to a specific 'key' within a resource, typically
+// either a secret or config map.
+type LocalObjectKeyReference struct {
+	// Name of the referent.
+	// More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+	Name string `json:"name,omitempty"`
+	// The key of the entry in the resource field to be used.
+	// Some instances of this field may be defaulted, in others it may be
+	// required.
+	// +optional
+	Key string `json:"key,omitempty"`
+}
 
 // ObjectReference is the namespaced name reference to an object.
 type ObjectReference struct {
@@ -21,19 +48,19 @@ type ObjectReference struct {
 	Name string `json:"name"`
 }
 
-// ImmutableObjectReference is a namespaced name reference whose name and namespace
-// cannot be changed once set (the entire reference can still be set or cleared).
-type ImmutableObjectReference struct {
+// NamespacedUIDReference references a resource by namespace, name and uid.
+type NamespacedUIDReference struct {
 	// Namespace is the namespace of the referenced object.
 	// +required
 	// +kubebuilder:validation:MaxLength=63
-	// +kubebuilder:validation:XValidation:rule="self == oldSelf"
 	Namespace string `json:"namespace"`
 	// Name is the name of the referenced object.
 	// +required
 	// +kubebuilder:validation:MaxLength=253
-	// +kubebuilder:validation:XValidation:rule="self == oldSelf"
 	Name string `json:"name"`
+	// UID is the uid of the referenced object.
+	// Can be omitted for a referent that is yet to be created.
+	UID types.UID `json:"uid,omitempty"`
 }
 
 // RetryPolicy defines the retry behavior on transient failures.

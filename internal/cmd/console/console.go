@@ -6,16 +6,17 @@ package console
 import (
 	"context"
 	"fmt"
+	"net/url"
 
 	"github.com/ironcore-dev/metal-operator/api/v1alpha1"
-	"github.com/ironcore-dev/metal-operator/pkg/bmcutils"
+	"github.com/ironcore-dev/metal-operator/internal/drivers/redfish"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 type Config struct {
-	BMCAddress string
-	Username   string
-	Password   string
+	BMCHost  string
+	Username string
+	Password string
 }
 
 func GetConfigForServerName(ctx context.Context, c client.Client, serverName string) (*Config, error) {
@@ -24,40 +25,19 @@ func GetConfigForServerName(ctx context.Context, c client.Client, serverName str
 		return nil, fmt.Errorf("failed to get server %q: %w", serverName, err)
 	}
 
-	// Inline BMC configuration
-	if server.Spec.BMC != nil {
-		username, password, err := bmcutils.GetBMCCredentialsForBMCSecretName(ctx, c, server.Spec.BMC.BMCSecretRef.Name)
-		if err != nil {
-			return nil, err
-		}
-		return &Config{
-			BMCAddress: server.Spec.BMC.Address,
-			Username:   username,
-			Password:   password,
-		}, nil
+	addr, opts, err := redfish.DialDataFromServer(ctx, c, server)
+	if err != nil {
+		return nil, err
 	}
 
-	// BMC by reference
-	if server.Spec.BMCRef != nil {
-		bmc, err := bmcutils.GetBMCFromBMCName(ctx, c, server.Spec.BMCRef.Name)
-		if err != nil {
-			return nil, err
-		}
-		username, password, err := bmcutils.GetBMCCredentialsForBMCSecretName(ctx, c, bmc.Spec.BMCSecretRef.Name)
-		if err != nil {
-			return nil, err
-		}
-		address, err := bmcutils.GetBMCAddressForBMC(ctx, c, bmc)
-		if err != nil {
-			return nil, err
-		}
-
-		return &Config{
-			BMCAddress: address,
-			Username:   username,
-			Password:   password,
-		}, nil
+	u, err := url.ParseRequestURI(addr)
+	if err != nil {
+		return nil, err
 	}
 
-	return nil, fmt.Errorf("failed to create configuration for accessing server %s", serverName)
+	return &Config{
+		BMCHost:  u.Hostname(),
+		Username: opts.Username,
+		Password: opts.Password,
+	}, nil
 }

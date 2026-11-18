@@ -195,7 +195,7 @@ func (h *v1Handler) buildMetadata(entry *ServerEntry) map[string]any {
 // fetchUserData resolves a Server's claimed user-data Secret. It looks up the
 // ServerClaim referenced by the entry, follows its UserDataRef, fetches the
 // Secret, and returns its data. Both reads are direct API calls.
-func (h *v1Handler) fetchUserData(ctx context.Context, claimRef *metalv1alpha1.ImmutableObjectReference) (map[string][]byte, error) {
+func (h *v1Handler) fetchUserData(ctx context.Context, claimRef *metalv1alpha1.NamespacedUIDReference) (map[string][]byte, error) {
 	if claimRef == nil {
 		return nil, nil
 	}

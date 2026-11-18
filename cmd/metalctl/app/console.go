@@ -100,7 +100,7 @@ func openConsoleStream(ctx context.Context, k8sClient client.Client, serverName 
 	}
 
 	// Connect to the BMC
-	bmcAddress := net.JoinHostPort(consoleConfig.BMCAddress, "22")
+	bmcAddress := net.JoinHostPort(consoleConfig.BMCHost, "22")
 	conn, err := ssh.Dial("tcp", bmcAddress, sshConfig)
 	if err != nil {
 		return fmt.Errorf("failed to connect to BMC: %w", err)

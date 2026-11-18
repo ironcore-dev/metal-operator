@@ -9,7 +9,6 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/cache"
 
 	metalv1alpha1 "github.com/ironcore-dev/metal-operator/api/v1alpha1"
@@ -97,7 +96,7 @@ var _ = Describe("Index", func() {
 	It("forwards the ServerClaimRef onto the entry", func() {
 		deleteServer(server)
 		server = newServer("server-a", "192.0.2.10")
-		server.Spec.ServerClaimRef = &metalv1alpha1.ImmutableObjectReference{
+		server.Spec.ServerClaimRef = &metalv1alpha1.NamespacedUIDReference{
 			Namespace: "default",
 			Name:      "claim-a",
 		}
@@ -105,7 +104,7 @@ var _ = Describe("Index", func() {
 
 		entry, _ := idx.Lookup(netip.MustParseAddr("192.0.2.10"))
 		Expect(entry.ClaimRef).NotTo(BeNil())
-		Expect(*entry.ClaimRef).To(Equal(metalv1alpha1.ImmutableObjectReference{
+		Expect(*entry.ClaimRef).To(Equal(metalv1alpha1.NamespacedUIDReference{
 			Namespace: "default",
 			Name:      "claim-a",
 		}))
@@ -158,10 +157,8 @@ var _ = Describe("Index", func() {
 		It("skips them without indexing", func() {
 			deleteServer(server)
 			server = &metalv1alpha1.Server{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:        "server-a",
-					Annotations: map[string]string{metaldata.IPsAnnotation: "not-an-ip"},
-				},
+				Name:        "server-a",
+				Annotations: map[string]string{metaldata.IPsAnnotation: "not-an-ip"},
 			}
 			addServer(server)
 
@@ -173,7 +170,7 @@ var _ = Describe("Index", func() {
 
 func newServer(name string, ips ...string) *metalv1alpha1.Server {
 	server := &metalv1alpha1.Server{
-		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Name: name,
 	}
 	if len(ips) > 0 {
 		server.Annotations = map[string]string{metaldata.IPsAnnotation: strings.Join(ips, ",")}

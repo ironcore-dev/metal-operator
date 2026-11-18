@@ -10,41 +10,24 @@ import (
 	metalv1alpha1 "github.com/ironcore-dev/metal-operator/api/v1alpha1"
 	"github.com/prometheus/client_golang/prometheus"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/metrics"
 )
 
 // AllServerStates defines all possible server states for enum metrics
 var AllServerStates = []metalv1alpha1.ServerState{
 	metalv1alpha1.ServerStateAvailable,
-	metalv1alpha1.ServerStateReserved,
+	metalv1alpha1.ServerStateBound,
+	metalv1alpha1.ServerStateReleased,
 	metalv1alpha1.ServerStateError,
+	metalv1alpha1.ServerStateParked,
 }
 
 // AllServerPowerStates defines all possible server power states for enum metrics
-var AllServerPowerStates = []metalv1alpha1.ServerPowerState{
-	metalv1alpha1.ServerOnPowerState,
-	metalv1alpha1.ServerOffPowerState,
-	metalv1alpha1.ServerPausedPowerState,
-	metalv1alpha1.ServerPoweringOnPowerState,
-	metalv1alpha1.ServerPoweringOffPowerState,
-}
-
-var (
-	// ServerReconciliationTotal tracks reconciliation operations by result
-	ServerReconciliationTotal = prometheus.NewCounterVec(
-		prometheus.CounterOpts{
-			Name: "metal_server_reconciliation_total",
-			Help: "Total number of server reconciliations by result",
-		},
-		[]string{"result"},
-	)
-)
-
-func init() {
-	// Register counter metrics with controller-runtime's global registry
-	metrics.Registry.MustRegister(
-		ServerReconciliationTotal,
-	)
+var AllServerPowerStates = []metalv1alpha1.PowerState{
+	metalv1alpha1.PowerStateOn,
+	metalv1alpha1.PowerStateOff,
+	metalv1alpha1.PowerStatePaused,
+	metalv1alpha1.PowerStatePoweringOn,
+	metalv1alpha1.PowerStatePoweringOff,
 }
 
 // ServerStateCollector implements prometheus.Collector to provide accurate
@@ -128,7 +111,7 @@ func (c *ServerStateCollector) Collect(ch chan<- prometheus.Metric) {
 		// Emit enum metrics for all possible power states (1 for current, 0 for others)
 		for _, powerState := range AllServerPowerStates {
 			value := 0.0
-			if server.Status.PowerState == powerState {
+			if server.Status.Power == powerState {
 				value = 1.0
 			}
 			ch <- prometheus.MustNewConstMetric(

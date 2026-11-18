@@ -19,50 +19,40 @@ import (
 func ForKind(kind schema.GroupVersionKind) interface{} {
 	switch kind {
 	// Group=metal.ironcore.dev, Version=v1alpha1
-	case v1alpha1.SchemeGroupVersion.WithKind("BMC"):
-		return &apiv1alpha1.BMCApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("BMCAccess"):
 		return &apiv1alpha1.BMCAccessApplyConfiguration{}
-	case v1alpha1.SchemeGroupVersion.WithKind("BMCSecret"):
-		return &apiv1alpha1.BMCSecretApplyConfiguration{}
-	case v1alpha1.SchemeGroupVersion.WithKind("BMCSpec"):
-		return &apiv1alpha1.BMCSpecApplyConfiguration{}
-	case v1alpha1.SchemeGroupVersion.WithKind("BMCStatus"):
-		return &apiv1alpha1.BMCStatusApplyConfiguration{}
-	case v1alpha1.SchemeGroupVersion.WithKind("BootOrder"):
-		return &apiv1alpha1.BootOrderApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("BMCRedfish"):
+		return &apiv1alpha1.BMCRedfishApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("Bundle"):
+		return &apiv1alpha1.BundleApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("BundleFile"):
+		return &apiv1alpha1.BundleFileApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("ConditionRequirement"):
 		return &apiv1alpha1.ConditionRequirementApplyConfiguration{}
-	case v1alpha1.SchemeGroupVersion.WithKind("ConsoleProtocol"):
-		return &apiv1alpha1.ConsoleProtocolApplyConfiguration{}
-	case v1alpha1.SchemeGroupVersion.WithKind("Endpoint"):
-		return &apiv1alpha1.EndpointApplyConfiguration{}
-	case v1alpha1.SchemeGroupVersion.WithKind("EndpointSpec"):
-		return &apiv1alpha1.EndpointSpecApplyConfiguration{}
-	case v1alpha1.SchemeGroupVersion.WithKind("ImmutableObjectReference"):
-		return &apiv1alpha1.ImmutableObjectReferenceApplyConfiguration{}
-	case v1alpha1.SchemeGroupVersion.WithKind("InlineEndpoint"):
-		return &apiv1alpha1.InlineEndpointApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("Image"):
+		return &apiv1alpha1.ImageApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("LocalObjectKeyReference"):
+		return &apiv1alpha1.LocalObjectKeyReferenceApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("LocalObjectReference"):
+		return &apiv1alpha1.LocalObjectReferenceApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("Marker"):
+		return &apiv1alpha1.MarkerApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("NamespacedUIDReference"):
+		return &apiv1alpha1.NamespacedUIDReferenceApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("ObjectReference"):
 		return &apiv1alpha1.ObjectReferenceApplyConfiguration{}
-	case v1alpha1.SchemeGroupVersion.WithKind("Processor"):
-		return &apiv1alpha1.ProcessorApplyConfiguration{}
-	case v1alpha1.SchemeGroupVersion.WithKind("Protocol"):
-		return &apiv1alpha1.ProtocolApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("Records"):
+		return &apiv1alpha1.RecordsApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("Server"):
 		return &apiv1alpha1.ServerApplyConfiguration{}
-	case v1alpha1.SchemeGroupVersion.WithKind("ServerBootConfiguration"):
-		return &apiv1alpha1.ServerBootConfigurationApplyConfiguration{}
-	case v1alpha1.SchemeGroupVersion.WithKind("ServerBootConfigurationSpec"):
-		return &apiv1alpha1.ServerBootConfigurationSpecApplyConfiguration{}
-	case v1alpha1.SchemeGroupVersion.WithKind("ServerBootConfigurationStatus"):
-		return &apiv1alpha1.ServerBootConfigurationStatusApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("ServerClaim"):
 		return &apiv1alpha1.ServerClaimApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("ServerClaimSpec"):
 		return &apiv1alpha1.ServerClaimSpecApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("ServerClaimStatus"):
 		return &apiv1alpha1.ServerClaimStatusApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("ServerInfo"):
+		return &apiv1alpha1.ServerInfoApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("ServerReadinessRule"):
 		return &apiv1alpha1.ServerReadinessRuleApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("ServerReadinessRuleSpec"):
@@ -73,12 +63,6 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &apiv1alpha1.ServerSpecApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("ServerStatus"):
 		return &apiv1alpha1.ServerStatusApplyConfiguration{}
-	case v1alpha1.SchemeGroupVersion.WithKind("Storage"):
-		return &apiv1alpha1.StorageApplyConfiguration{}
-	case v1alpha1.SchemeGroupVersion.WithKind("StorageDrive"):
-		return &apiv1alpha1.StorageDriveApplyConfiguration{}
-	case v1alpha1.SchemeGroupVersion.WithKind("StorageVolume"):
-		return &apiv1alpha1.StorageVolumeApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("Taint"):
 		return &apiv1alpha1.TaintApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("Toleration"):

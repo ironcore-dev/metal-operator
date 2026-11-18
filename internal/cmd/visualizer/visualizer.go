@@ -143,8 +143,7 @@ func parseServerToServerInfo(server *metalv1alpha1.Server) (api.ServerInfo, erro
 		info.Height = height
 	}
 
-	info.Power = string(server.Status.PowerState)
-	info.IndicatorLED = string(server.Spec.IndicatorLED)
+	info.Power = string(server.Status.Power)
 	info.State = string(server.Status.State)
 
 	return info, nil

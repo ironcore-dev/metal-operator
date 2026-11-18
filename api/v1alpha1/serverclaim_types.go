@@ -4,9 +4,14 @@
 package v1alpha1
 
 import (
-	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+)
+
+const (
+	// DefaultUserDataKey is the default user data key
+	DefaultUserDataKey    = "userdata"
+	DefaultNetworkDataKey = "networkdata"
 )
 
 // ServerClaimSpec defines the desired state of ServerClaim.
@@ -21,7 +26,7 @@ type ServerClaimSpec struct {
 	// +kubebuilder:validation:Optional
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="serverRef is immutable"
 	// +optional
-	ServerRef *v1.LocalObjectReference `json:"serverRef,omitempty"`
+	ServerRef *LocalObjectReference `json:"serverRef,omitempty"`
 
 	// ServerSelector specifies a label selector to identify the server to be claimed.
 	// +kubebuilder:validation:Optional
@@ -32,17 +37,25 @@ type ServerClaimSpec struct {
 	// IgnitionSecretRef is a reference to the Secret object that contains
 	// the ignition configuration for the server.
 	// +optional
-	IgnitionSecretRef *v1.LocalObjectReference `json:"ignitionSecretRef,omitempty"`
+	IgnitionSecretRef *LocalObjectReference `json:"ignitionSecretRef,omitempty"`
 
 	// UserDataRef references a Secret in the same namespace as this ServerClaim
 	// containing user-data exposed to the claimed server via the metaldata
 	// service. The referenced Secret must be of type metal.ironcore.dev/user-data.
 	// +optional
-	UserDataRef *v1.LocalObjectReference `json:"userDataRef,omitempty"`
+	UserDataRef *LocalObjectKeyReference `json:"userDataRef,omitempty"`
 
 	// Image specifies the boot image to be used for the server.
 	// +required
 	Image string `json:"image"`
+
+	// Cmdline overrides the kernel command line of the image.
+	// Only applicable for direct images.
+	Cmdline string `json:"cmdline,omitempty"`
+
+	// Args overrides the args of the image.
+	// Only applicable for direct images.
+	Args string `json:"args,omitempty"`
 
 	// Tolerations allow a ServerClaim to bind to a Server with matching taints.
 	// +optional
@@ -57,6 +70,38 @@ const (
 	PhaseBound Phase = "Bound"
 	// PhaseUnbound indicates that the server claim is not bound to any server.
 	PhaseUnbound Phase = "Unbound"
+	// PhasePending indicates that the server claim is pending.
+	PhasePending Phase = "Pending"
+	// PhaseBooted indicates that the server claim was booted.
+	PhaseBooted Phase = "Booted"
+	// PhaseTerminating indicates that the server claim is terminating.
+	PhaseTerminating Phase = "Terminating"
+)
+
+// PowerState defines the possible power states for a server.
+type PowerState string
+
+const (
+	// PowerStateOn indicates that the system is powered on.
+	PowerStateOn PowerState = "On"
+
+	// PowerStateOff indicates that the system is powered off, although some components may
+	// continue to have auxiliary power such as the management controller.
+	PowerStateOff PowerState = "Off"
+
+	// PowerStatePaused indicates that the system is paused.
+	PowerStatePaused PowerState = "Paused"
+
+	// PowerStateUnknown indicates that the power state is unknown.
+	PowerStateUnknown PowerState = "Unknown"
+
+	// PowerStatePoweringOn indicates a temporary state between Off and On.
+	// This temporary state can be very short.
+	PowerStatePoweringOn PowerState = "PoweringOn"
+
+	// PowerStatePoweringOff indicates a temporary state between On and Off.
+	// The power off action can take time while the OS is in the shutdown process.
+	PowerStatePoweringOff PowerState = "PoweringOff"
 )
 
 // ServerClaimStatus defines the observed state of ServerClaim.

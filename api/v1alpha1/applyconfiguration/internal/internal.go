@@ -26,142 +26,59 @@ func Parser() *typed.Parser {
 var parserOnce sync.Once
 var parser *typed.Parser
 var schemaYAML = typed.YAMLObject(`types:
-- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.BMC
+- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.BMCAccess
   map:
     fields:
-    - name: apiVersion
+    - name: redfish
       type:
-        scalar: string
-    - name: kind
-      type:
-        scalar: string
-    - name: metadata
-      type:
-        namedType: io.k8s.apimachinery.pkg.apis.meta.v1.ObjectMeta
-    - name: spec
-      type:
-        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.BMCSpec
-    - name: status
-      type:
-        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.BMCStatus
-- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.BMCAccess
+        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.BMCRedfish
+- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.BMCRedfish
   map:
     fields:
     - name: address
       type:
         scalar: string
-    - name: bmcSecretRef
+    - name: credentialsRef
       type:
-        namedType: io.k8s.api.core.v1.LocalObjectReference
-    - name: protocol
-      type:
-        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.Protocol
-- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.BMCPowerState
+        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.ObjectReference
+- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.BootMode
   scalar: string
-- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.BMCSecret
+- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.Bundle
   map:
     fields:
     - name: apiVersion
       type:
         scalar: string
-    - name: data
+    - name: entry
       type:
-        map:
+        scalar: string
+    - name: files
+      type:
+        list:
           elementType:
-            scalar: string
-    - name: immutable
-      type:
-        scalar: boolean
+            namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.BundleFile
+          elementRelationship: associative
+          keys:
+          - path
     - name: kind
       type:
         scalar: string
     - name: metadata
       type:
         namedType: io.k8s.apimachinery.pkg.apis.meta.v1.ObjectMeta
-    - name: stringData
-      type:
-        map:
-          elementType:
-            scalar: string
-    - name: type
-      type:
-        namedType: io.k8s.api.core.v1.SecretType
-- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.BMCSpec
+- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.BundleFile
   map:
     fields:
-    - name: access
-      type:
-        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.InlineEndpoint
-    - name: bmcSecretRef
-      type:
-        namedType: io.k8s.api.core.v1.LocalObjectReference
-    - name: bmcUUID
+    - name: contentType
       type:
         scalar: string
-    - name: consoleProtocol
+    - name: digest
       type:
-        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.ConsoleProtocol
-    - name: endpointRef
-      type:
-        namedType: io.k8s.api.core.v1.LocalObjectReference
-    - name: hostname
+        namedType: com.github.opencontainers.go-digest.Digest
+    - name: path
       type:
         scalar: string
-    - name: protocol
-      type:
-        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.Protocol
-- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.BMCState
-  scalar: string
-- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.BMCStatus
-  map:
-    fields:
-    - name: conditions
-      type:
-        list:
-          elementType:
-            namedType: io.k8s.apimachinery.pkg.apis.meta.v1.Condition
-          elementRelationship: atomic
-    - name: firmwareVersion
-      type:
-        scalar: string
-    - name: ip
-      type:
-        scalar: string
-    - name: lastResetTime
-      type:
-        namedType: io.k8s.apimachinery.pkg.apis.meta.v1.Time
-    - name: macAddress
-      type:
-        scalar: string
-    - name: manufacturer
-      type:
-        scalar: string
-    - name: model
-      type:
-        scalar: string
-    - name: powerState
-      type:
-        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.BMCPowerState
-    - name: serialNumber
-      type:
-        scalar: string
-    - name: sku
-      type:
-        scalar: string
-    - name: state
-      type:
-        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.BMCState
-      default: Pending
-- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.BootOrder
-  map:
-    fields:
-    - name: device
-      type:
-        scalar: string
-    - name: name
-      type:
-        scalar: string
-    - name: priority
+    - name: size
       type:
         scalar: numeric
 - name: com.github.ironcore-dev.metal-operator.api.v1alpha1.ConditionRequirement
@@ -173,59 +90,46 @@ var schemaYAML = typed.YAMLObject(`types:
     - name: type
       type:
         scalar: string
-- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.ConsoleProtocol
+- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.EnforcementMode
+  scalar: string
+- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.Image
+  map:
+    fields:
+    - name: kind
+      type:
+        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.ImageKind
+    - name: ref
+      type:
+        scalar: string
+- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.ImageKind
+  scalar: string
+- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.LocalObjectKeyReference
+  map:
+    fields:
+    - name: key
+      type:
+        scalar: string
+    - name: name
+      type:
+        scalar: string
+- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.LocalObjectReference
   map:
     fields:
     - name: name
       type:
-        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.ConsoleProtocolName
-    - name: port
-      type:
-        scalar: numeric
-- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.ConsoleProtocolName
-  scalar: string
-- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.Endpoint
+        scalar: string
+- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.Marker
   map:
     fields:
-    - name: apiVersion
+    - name: name
       type:
-        scalar: string
-    - name: kind
+        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.MarkerName
+    - name: time
       type:
-        scalar: string
-    - name: metadata
-      type:
-        namedType: io.k8s.apimachinery.pkg.apis.meta.v1.ObjectMeta
-    - name: spec
-      type:
-        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.EndpointSpec
-    - name: status
-      type:
-        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.EndpointStatus
-- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.EndpointSpec
-  map:
-    fields:
-    - name: ip
-      type:
-        scalar: string
-    - name: macAddress
-      type:
-        scalar: string
-- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.EndpointStatus
-  map:
-    elementType:
-      scalar: untyped
-      list:
-        elementType:
-          namedType: __untyped_atomic_
-        elementRelationship: atomic
-      map:
-        elementType:
-          namedType: __untyped_deduced_
-        elementRelationship: separable
-- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.EnforcementMode
+        namedType: io.k8s.apimachinery.pkg.apis.meta.v1.Time
+- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.MarkerName
   scalar: string
-- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.ImmutableObjectReference
+- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.NamespacedUIDReference
   map:
     fields:
     - name: name
@@ -234,17 +138,9 @@ var schemaYAML = typed.YAMLObject(`types:
     - name: namespace
       type:
         scalar: string
-- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.IndicatorLED
-  scalar: string
-- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.InlineEndpoint
-  map:
-    fields:
-    - name: ip
+    - name: uid
       type:
-        scalar: string
-    - name: macAddress
-      type:
-        scalar: string
+        namedType: io.k8s.apimachinery.pkg.types.UID
 - name: com.github.ironcore-dev.metal-operator.api.v1alpha1.ObjectReference
   map:
     fields:
@@ -258,52 +154,56 @@ var schemaYAML = typed.YAMLObject(`types:
   scalar: string
 - name: com.github.ironcore-dev.metal-operator.api.v1alpha1.Power
   scalar: string
-- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.Processor
+- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.PowerState
+  scalar: string
+- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.Records
   map:
     fields:
-    - name: architecture
+    - name: agentTokenSecretRef
+      type:
+        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.LocalObjectReference
+    - name: apiVersion
       type:
         scalar: string
-    - name: id
+    - name: image
+      type:
+        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.Image
+    - name: kind
       type:
         scalar: string
-    - name: instructionSet
+    - name: markers
       type:
-        scalar: string
-    - name: manufacturer
+        list:
+          elementType:
+            namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.Marker
+          elementRelationship: associative
+          keys:
+          - name
+    - name: metadata
       type:
-        scalar: string
-    - name: maxSpeedMHz
-      type:
-        scalar: numeric
-    - name: model
-      type:
-        scalar: string
-    - name: totalCores
-      type:
-        scalar: numeric
-    - name: totalThreads
-      type:
-        scalar: numeric
-    - name: type
-      type:
-        scalar: string
-- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.Protocol
+        namedType: io.k8s.apimachinery.pkg.apis.meta.v1.ObjectMeta
+- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.RecordsList
   map:
     fields:
-    - name: name
+    - name: apiVersion
       type:
-        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.ProtocolName
-    - name: port
+        scalar: string
+    - name: items
       type:
-        scalar: numeric
-    - name: scheme
+        list:
+          elementType:
+            namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.Records
+          elementRelationship: atomic
+    - name: kind
       type:
-        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.ProtocolScheme
-- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.ProtocolName
-  scalar: string
-- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.ProtocolScheme
-  scalar: string
+        scalar: string
+    - name: metadata
+      type:
+        namedType: io.k8s.apimachinery.pkg.apis.meta.v1.ListMeta
+- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.ResourceList
+  map:
+    elementType:
+      namedType: io.k8s.apimachinery.pkg.api.resource.Quantity
 - name: com.github.ironcore-dev.metal-operator.api.v1alpha1.Server
   map:
     fields:
@@ -322,50 +222,6 @@ var schemaYAML = typed.YAMLObject(`types:
     - name: status
       type:
         namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.ServerStatus
-- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.ServerBootConfiguration
-  map:
-    fields:
-    - name: apiVersion
-      type:
-        scalar: string
-    - name: kind
-      type:
-        scalar: string
-    - name: metadata
-      type:
-        namedType: io.k8s.apimachinery.pkg.apis.meta.v1.ObjectMeta
-    - name: spec
-      type:
-        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.ServerBootConfigurationSpec
-    - name: status
-      type:
-        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.ServerBootConfigurationStatus
-- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.ServerBootConfigurationSpec
-  map:
-    fields:
-    - name: ignitionSecretRef
-      type:
-        namedType: io.k8s.api.core.v1.LocalObjectReference
-    - name: image
-      type:
-        scalar: string
-    - name: serverRef
-      type:
-        namedType: io.k8s.api.core.v1.LocalObjectReference
-- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.ServerBootConfigurationState
-  scalar: string
-- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.ServerBootConfigurationStatus
-  map:
-    fields:
-    - name: conditions
-      type:
-        list:
-          elementType:
-            namedType: io.k8s.apimachinery.pkg.apis.meta.v1.Condition
-          elementRelationship: atomic
-    - name: state
-      type:
-        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.ServerBootConfigurationState
 - name: com.github.ironcore-dev.metal-operator.api.v1alpha1.ServerClaim
   map:
     fields:
@@ -387,9 +243,15 @@ var schemaYAML = typed.YAMLObject(`types:
 - name: com.github.ironcore-dev.metal-operator.api.v1alpha1.ServerClaimSpec
   map:
     fields:
+    - name: args
+      type:
+        scalar: string
+    - name: cmdline
+      type:
+        scalar: string
     - name: ignitionSecretRef
       type:
-        namedType: io.k8s.api.core.v1.LocalObjectReference
+        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.LocalObjectReference
     - name: image
       type:
         scalar: string
@@ -398,7 +260,7 @@ var schemaYAML = typed.YAMLObject(`types:
         namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.Power
     - name: serverRef
       type:
-        namedType: io.k8s.api.core.v1.LocalObjectReference
+        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.LocalObjectReference
     - name: serverSelector
       type:
         namedType: io.k8s.apimachinery.pkg.apis.meta.v1.LabelSelector
@@ -410,15 +272,31 @@ var schemaYAML = typed.YAMLObject(`types:
           elementRelationship: atomic
     - name: userDataRef
       type:
-        namedType: io.k8s.api.core.v1.LocalObjectReference
+        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.LocalObjectKeyReference
 - name: com.github.ironcore-dev.metal-operator.api.v1alpha1.ServerClaimStatus
   map:
     fields:
     - name: phase
       type:
         namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.Phase
-- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.ServerPowerState
-  scalar: string
+- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.ServerInfo
+  map:
+    fields:
+    - name: biosVersion
+      type:
+        scalar: string
+    - name: manufacturer
+      type:
+        scalar: string
+    - name: model
+      type:
+        scalar: string
+    - name: serialNumber
+      type:
+        scalar: string
+    - name: sku
+      type:
+        scalar: string
 - name: com.github.ironcore-dev.metal-operator.api.v1alpha1.ServerReadinessRule
   map:
     fields:
@@ -473,34 +351,32 @@ var schemaYAML = typed.YAMLObject(`types:
 - name: com.github.ironcore-dev.metal-operator.api.v1alpha1.ServerSpec
   map:
     fields:
+    - name: architecture
+      type:
+        scalar: string
     - name: bmc
       type:
         namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.BMCAccess
-    - name: bmcRef
+    - name: bootMode
       type:
-        namedType: io.k8s.api.core.v1.LocalObjectReference
-    - name: bootConfigurationRef
+        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.BootMode
+    - name: power
       type:
-        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.ObjectReference
-    - name: bootOrder
-      type:
-        list:
-          elementType:
-            namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.BootOrder
-          elementRelationship: atomic
-    - name: indicatorLED
-      type:
-        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.IndicatorLED
+        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.Power
+      default: false
     - name: reclaimPolicy
       type:
         namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.ServerReclaimPolicy
-      default: Recycle
+      default: Reuse
     - name: serverClaimRef
       type:
-        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.ImmutableObjectReference
-    - name: systemURI
+        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.NamespacedUIDReference
+    - name: supportedBootModes
       type:
-        scalar: string
+        list:
+          elementType:
+            namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.BootMode
+          elementRelationship: atomic
     - name: systemUUID
       type:
         scalar: string
@@ -519,116 +395,27 @@ var schemaYAML = typed.YAMLObject(`types:
 - name: com.github.ironcore-dev.metal-operator.api.v1alpha1.ServerStatus
   map:
     fields:
-    - name: biosVersion
+    - name: capacity
       type:
-        scalar: string
+        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.ResourceList
     - name: conditions
       type:
         list:
           elementType:
             namedType: io.k8s.apimachinery.pkg.apis.meta.v1.Condition
           elementRelationship: atomic
-    - name: indicatorLED
+    - name: info
       type:
-        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.IndicatorLED
-    - name: manufacturer
+        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.ServerInfo
+    - name: observedGeneration
       type:
-        scalar: string
-    - name: model
+        scalar: numeric
+    - name: power
       type:
-        scalar: string
-    - name: powerState
-      type:
-        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.ServerPowerState
-    - name: processors
-      type:
-        list:
-          elementType:
-            namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.Processor
-          elementRelationship: atomic
-    - name: serialNumber
-      type:
-        scalar: string
-    - name: sku
-      type:
-        scalar: string
+        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.PowerState
     - name: state
       type:
         namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.ServerState
-    - name: storages
-      type:
-        list:
-          elementType:
-            namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.Storage
-          elementRelationship: atomic
-    - name: totalSystemMemory
-      type:
-        namedType: io.k8s.apimachinery.pkg.api.resource.Quantity
-- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.Storage
-  map:
-    fields:
-    - name: drives
-      type:
-        list:
-          elementType:
-            namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.StorageDrive
-          elementRelationship: atomic
-    - name: name
-      type:
-        scalar: string
-    - name: state
-      type:
-        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.StorageState
-    - name: volumes
-      type:
-        list:
-          elementType:
-            namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.StorageVolume
-          elementRelationship: atomic
-- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.StorageDrive
-  map:
-    fields:
-    - name: capacity
-      type:
-        namedType: io.k8s.apimachinery.pkg.api.resource.Quantity
-    - name: mediaType
-      type:
-        scalar: string
-    - name: model
-      type:
-        scalar: string
-    - name: name
-      type:
-        scalar: string
-    - name: state
-      type:
-        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.StorageState
-    - name: type
-      type:
-        scalar: string
-    - name: vendor
-      type:
-        scalar: string
-- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.StorageState
-  scalar: string
-- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.StorageVolume
-  map:
-    fields:
-    - name: capacity
-      type:
-        namedType: io.k8s.apimachinery.pkg.api.resource.Quantity
-    - name: name
-      type:
-        scalar: string
-    - name: raidType
-      type:
-        scalar: string
-    - name: state
-      type:
-        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.StorageState
-    - name: volumeUsage
-      type:
-        scalar: string
 - name: com.github.ironcore-dev.metal-operator.api.v1alpha1.Taint
   map:
     fields:
@@ -661,15 +448,7 @@ var schemaYAML = typed.YAMLObject(`types:
         scalar: string
 - name: com.github.ironcore-dev.metal-operator.api.v1alpha1.TolerationOperator
   scalar: string
-- name: io.k8s.api.core.v1.LocalObjectReference
-  map:
-    fields:
-    - name: name
-      type:
-        scalar: string
-      default: ""
-    elementRelationship: atomic
-- name: io.k8s.api.core.v1.SecretType
+- name: com.github.opencontainers.go-digest.Digest
   scalar: string
 - name: io.k8s.apimachinery.pkg.api.resource.Quantity
   scalar: untyped
@@ -748,6 +527,24 @@ var schemaYAML = typed.YAMLObject(`types:
           elementType:
             scalar: string
           elementRelationship: atomic
+- name: io.k8s.apimachinery.pkg.apis.meta.v1.ListMeta
+  map:
+    fields:
+    - name: continue
+      type:
+        scalar: string
+    - name: remainingItemCount
+      type:
+        scalar: numeric
+    - name: resourceVersion
+      type:
+        scalar: string
+    - name: selfLink
+      type:
+        scalar: string
+    - name: shardInfo
+      type:
+        namedType: io.k8s.apimachinery.pkg.apis.meta.v1.ShardInfo
 - name: io.k8s.apimachinery.pkg.apis.meta.v1.ManagedFieldsEntry
   map:
     fields:
@@ -859,6 +656,12 @@ var schemaYAML = typed.YAMLObject(`types:
       type:
         namedType: io.k8s.apimachinery.pkg.types.UID
     elementRelationship: atomic
+- name: io.k8s.apimachinery.pkg.apis.meta.v1.ShardInfo
+  map:
+    fields:
+    - name: selector
+      type:
+        scalar: string
 - name: io.k8s.apimachinery.pkg.apis.meta.v1.Time
   scalar: untyped
 - name: io.k8s.apimachinery.pkg.types.UID

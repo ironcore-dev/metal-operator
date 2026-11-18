@@ -58,6 +58,9 @@ const (
 	// --watch-filter only handles resources that do not carry the label at all.
 	WatchFilterLabel = "metal.ironcore.dev/watch-filter"
 
+	// OperationAnnotationReboot requests that a Server should reboot.
+	OperationAnnotationReboot = "reboot"
+
 	// OperationAnnotationPark requests that a Server be parked out of the ServerClaim lifecycle so an
 	// external component can run out-of-band day-2 operations (firmware/BIOS/BMC updates, diagnostics,
 	// hardware rework).
@@ -118,3 +121,8 @@ var AnnotationToRedfishMapping = map[string]schemas.ResetType{
 	ForceOnServerPower:         schemas.ForceOnResetType,
 	GracefulRestartBMC:         schemas.GracefulRestartResetType,
 }
+
+const (
+	BMCSecretUsernameKey = "username"
+	BMCSecretPasswordKey = "password"
+)

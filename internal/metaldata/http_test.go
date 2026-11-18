@@ -8,12 +8,10 @@ import (
 	"io"
 	"net/http"
 
+	metalv1alpha1 "github.com/ironcore-dev/metal-operator/api/v1alpha1"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
-	metalv1alpha1 "github.com/ironcore-dev/metal-operator/api/v1alpha1"
 )
 
 const (
@@ -126,7 +124,7 @@ var _ = Describe("HTTP server", func() {
 				BeforeEach(func() {
 					idx.EventHandler().DeleteFunc(server)
 					server = newServer("server-loopback", "127.0.0.1")
-					server.Spec.ServerClaimRef = &metalv1alpha1.ImmutableObjectReference{
+					server.Spec.ServerClaimRef = &metalv1alpha1.NamespacedUIDReference{
 						Namespace: testNamespace,
 						Name:      testClaimName,
 					}
@@ -145,14 +143,14 @@ var _ = Describe("HTTP server", func() {
 				})
 
 				It("returns 404 when the referenced Secret does not exist", func() {
-					reader.reset(claim(&corev1.LocalObjectReference{Name: testSecretRef}))
+					reader.reset(claim(&metalv1alpha1.LocalObjectKeyReference{Name: testSecretRef}))
 					resp := getMetadata("/v1/user-data")
 					Expect(resp.StatusCode).To(Equal(http.StatusNotFound))
 				})
 
 				It("returns 500 when the referenced Secret has the wrong type", func() {
 					reader.reset(
-						claim(&corev1.LocalObjectReference{Name: testSecretRef}),
+						claim(&metalv1alpha1.LocalObjectKeyReference{Name: testSecretRef}),
 						userDataSecret(corev1.SecretTypeOpaque, map[string][]byte{
 							"key": []byte("value"),
 						}),
@@ -163,7 +161,7 @@ var _ = Describe("HTTP server", func() {
 
 				It("returns the Secret data as JSON", func() {
 					reader.reset(
-						claim(&corev1.LocalObjectReference{Name: testSecretRef}),
+						claim(&metalv1alpha1.LocalObjectKeyReference{Name: testSecretRef}),
 						userDataSecret(metalv1alpha1.SecretTypeUserData, map[string][]byte{
 							"key1": []byte("value1"),
 							"key2": []byte("value2"),
@@ -180,7 +178,7 @@ var _ = Describe("HTTP server", func() {
 
 				It("includes user-data in the /v1/ response", func() {
 					reader.reset(
-						claim(&corev1.LocalObjectReference{Name: testSecretRef}),
+						claim(&metalv1alpha1.LocalObjectKeyReference{Name: testSecretRef}),
 						userDataSecret(metalv1alpha1.SecretTypeUserData, map[string][]byte{
 							"key": []byte("value"),
 						}),
@@ -199,13 +197,13 @@ var _ = Describe("HTTP server", func() {
 			BeforeEach(func() {
 				idx.EventHandler().DeleteFunc(server)
 				server = newServer("server-loopback", "127.0.0.1")
-				server.Spec.ServerClaimRef = &metalv1alpha1.ImmutableObjectReference{
+				server.Spec.ServerClaimRef = &metalv1alpha1.NamespacedUIDReference{
 					Namespace: testNamespace,
 					Name:      testClaimName,
 				}
 				idx.EventHandler().AddFunc(server)
 				reader.reset(
-					claim(&corev1.LocalObjectReference{Name: testSecretRef}),
+					claim(&metalv1alpha1.LocalObjectKeyReference{Name: testSecretRef}),
 					userDataSecret(metalv1alpha1.SecretTypeUserData, map[string][]byte{
 						"key1": []byte("value1"),
 					}),
@@ -267,12 +265,10 @@ func readBody(resp *http.Response) string {
 	return string(body)
 }
 
-func claim(userDataRef *corev1.LocalObjectReference) *metalv1alpha1.ServerClaim {
+func claim(userDataRef *metalv1alpha1.LocalObjectKeyReference) *metalv1alpha1.ServerClaim {
 	return &metalv1alpha1.ServerClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: testNamespace,
-			Name:      testClaimName,
-		},
+		Namespace: testNamespace,
+		Name:      testClaimName,
 		Spec: metalv1alpha1.ServerClaimSpec{
 			Power:       metalv1alpha1.PowerOn,
 			Image:       "image",
@@ -283,11 +279,9 @@ func claim(userDataRef *corev1.LocalObjectReference) *metalv1alpha1.ServerClaim 
 
 func userDataSecret(secretType corev1.SecretType, data map[string][]byte) *corev1.Secret {
 	return &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: testNamespace,
-			Name:      testSecretRef,
-		},
-		Type: secretType,
-		Data: data,
+		Namespace: testNamespace,
+		Name:      testSecretRef,
+		Type:      secretType,
+		Data:      data,
 	}
 }

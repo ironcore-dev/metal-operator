@@ -805,6 +805,31 @@ var _ = Describe("Server Controller", func() {
 		})
 	})
 
+	Describe("Secure Boot status", func() {
+		It("should populate Status.SecureBoot and clear it when the BMC stops exposing SecureBoot", func(ctx SpecContext) {
+			server, bmcSecret := createServerAndSecret(ctx)
+			DeferCleanup(mockServers[0].ResetSystemState, "/redfish/v1/Systems/437XR1138R2")
+
+			By("Waiting for Status.SecureBoot to be populated from the BMC")
+			Eventually(Object(server)).Should(HaveField("Status.SecureBoot", Not(BeNil())))
+
+			By("Removing the SecureBoot resource from the BMC")
+			mockServers[0].RemoveSecureBootLink("/redfish/v1/Systems/437XR1138R2")
+
+			By("Ensuring the stale status is cleared")
+			Eventually(Object(server)).Should(HaveField("Status.SecureBoot", BeNil()))
+
+			By("Restoring the SecureBoot resource")
+			mockServers[0].ResetSystemState("/redfish/v1/Systems/437XR1138R2")
+
+			By("Ensuring the status is populated again")
+			Eventually(Object(server)).Should(HaveField("Status.SecureBoot", Not(BeNil())))
+
+			Expect(k8sClient.Delete(ctx, server)).Should(Succeed())
+			Expect(k8sClient.Delete(ctx, bmcSecret)).To(Succeed())
+		})
+	})
+
 	Describe("Operation annotations", func() {
 		It("should clear an unsupported operation annotation", func(ctx SpecContext) {
 			server, bmcSecret := createServerAndSecret(ctx)

@@ -288,6 +288,10 @@ type MockServer struct {
 	actionHandlers       []actionHandler       // ordered POST action dispatch table (first match wins)
 	onCreate             map[string]memberHook // collection URL suffix → hook called after a member is added
 	onDelete             map[string]memberHook // collection URL suffix → hook called before a member is removed
+	systemGen            map[string]int64      // per-system generation counter; incremented by ResetSystemState to cancel in-flight power goroutines
+	removed              map[string]struct{}   // embedded file paths deleted by a Secure Boot key reset; answered with 404 instead of the fixture
+	powerGate            chan struct{}         // when non-nil, power workers block on it before running (see HoldPowerOperations)
+	powerWG              sync.WaitGroup        // tracks in-flight power workers (see WaitForPowerOperations)
 }
 
 // loadAccountsFromEmbedded seeds the authentication store by reading the
@@ -330,6 +334,8 @@ func NewMockServer(log logr.Logger, addr string, opts ...Option) *MockServer {
 		overrides:         make(map[string]any),
 		etags:             make(map[string]string),
 		upgradedResources: make(map[string]string),
+		systemGen:         make(map[string]int64),
+		removed:           make(map[string]struct{}),
 		accounts:          loadAccountsFromEmbedded(),
 		// onCreate hooks run after a new collection member is stored.
 		// Add an entry here to handle side-effects for additional collection types.
@@ -418,6 +424,10 @@ func NewMockServer(log logr.Logger, addr string, opts ...Option) *MockServer {
 			matches: hasSuffix("/Actions/ManagerAccount.ChangePassword"),
 			handle:  s.handleChangePassword,
 		},
+		{
+			matches: hasSuffix("/Actions/SecureBoot.ResetKeys"),
+			handle:  s.handleSecureBootResetKeys,
+		},
 	}
 
 	for _, opt := range opts {
@@ -484,6 +494,7 @@ func (s *MockServer) handleGet(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.RLock()
 	cached, hasOverride := s.overrides[filePath]
+	_, removed := s.removed[filePath]
 	var copied any
 	if hasOverride {
 		copied = deepCopyAny(cached)
@@ -497,6 +508,11 @@ func (s *MockServer) handleGet(w http.ResponseWriter, r *http.Request) {
 
 	if hasOverride {
 		s.writeJSON(w, http.StatusOK, copied)
+		return
+	}
+
+	if removed {
+		http.NotFound(w, r)
 		return
 	}
 
@@ -1133,9 +1149,14 @@ func (s *MockServer) stageLenovoFirmwareLocked(version string) {
 // slot (if present) and the "-Pending" slot becomes Disabled with an empty
 // Version. Firmware staged for components without a "-Pending" slot is written
 // to their active slot.
-func (s *MockServer) activateLenovoPendingFirmware() {
+// activateLenovoPendingFirmware activates staged Lenovo firmware. It is a no-op if
+// the system generation no longer matches gen (superseded by ResetSystemState).
+func (s *MockServer) activateLenovoPendingFirmware(systemPath string, gen int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.systemGen[systemPath] != gen {
+		return
+	}
 	if !s.lenovoInventory {
 		return
 	}
@@ -1241,15 +1262,30 @@ func (s *MockServer) handleSystemReset(w http.ResponseWriter, r *http.Request, b
 
 	s.setLocked(base, true)
 	s.overrides[systemPath] = base
+	gen := s.systemGen[systemPath]
 	s.mu.Unlock()
 
+	var worker func()
 	switch resetType {
 	case "off":
-		go s.doPowerOff(systemPath)
+		worker = func() { s.doPowerOff(systemPath, gen) }
 	case "on":
-		go s.doPowerOn(systemPath, basePath)
+		worker = func() { s.doPowerOn(systemPath, basePath, gen) }
 	case "reset":
-		go s.doPowerReset(systemPath, basePath)
+		worker = func() { s.doPowerReset(systemPath, basePath, gen) }
+	}
+	if worker != nil {
+		// Capture the gate now, not inside the goroutine, so a hold in place when the
+		// request arrives always applies to this worker.
+		s.mu.RLock()
+		gate := s.powerGate
+		s.mu.RUnlock()
+		s.powerWG.Go(func() {
+			if gate != nil {
+				<-gate
+			}
+			worker()
+		})
 	}
 
 	s.writeJSON(w, http.StatusAccepted, map[string]string{"status": "Accepted"})
@@ -1287,6 +1323,169 @@ func (s *MockServer) handleChangePassword(w http.ResponseWriter, r *http.Request
 	account["Password"] = req.NewPassword
 	s.overrides[filePath] = account
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// secureBootWritableDatabases lists the writable database IDs whose Certificates
+// and Signatures collections are cleared on a DeleteAllKeys or DeletePK reset.
+var secureBootWritableDatabases = []string{"PK", "KEK", "db", "dbx"}
+
+func (s *MockServer) handleSecureBootResetKeys(w http.ResponseWriter, r *http.Request, body []byte) {
+	var req struct {
+		ResetKeysType string `json:"ResetKeysType"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil || req.ResetKeysType == "" {
+		http.Error(w, "invalid body: ResetKeysType required", http.StatusBadRequest)
+		return
+	}
+
+	// Derive the SecureBoot resource path from the action URL, e.g.
+	// /redfish/v1/Systems/437XR1138R2/SecureBoot/Actions/SecureBoot.ResetKeys
+	// → /redfish/v1/Systems/437XR1138R2/SecureBoot
+	sbBasePath := strings.TrimSuffix(r.URL.Path, "/Actions/SecureBoot.ResetKeys")
+	sbFilePath := resolvePath(sbBasePath)
+	dbsBasePath := sbBasePath + "/SecureBootDatabases"
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	sb, err := s.loadResourceLocked(sbFilePath)
+	if err != nil {
+		s.handleError(w, r, err)
+		return
+	}
+
+	switch req.ResetKeysType {
+	case "DeletePK":
+		s.clearSecureBootDBCollectionsLocked(dbsBasePath, []string{"PK"})
+		sb["SecureBootMode"] = "SetupMode"
+		sb["SecureBootEnable"] = false
+	case "DeleteAllKeys":
+		s.clearSecureBootDBCollectionsLocked(dbsBasePath, secureBootWritableDatabases)
+		sb["SecureBootMode"] = "SetupMode"
+		sb["SecureBootEnable"] = false
+	case "ResetAllKeysToDefault":
+		s.restoreSecureBootDefaultsLocked(dbsBasePath, secureBootWritableDatabases)
+		sb["SecureBootMode"] = "UserMode"
+	default:
+		http.Error(w, "unsupported ResetKeysType: "+req.ResetKeysType, http.StatusBadRequest)
+		return
+	}
+
+	s.overrides[sbFilePath] = sb
+	s.writeJSON(w, http.StatusAccepted, map[string]string{"status": "Accepted"})
+}
+
+// clearSecureBootCollectionLocked empties one Certificates or Signatures collection by
+// storing an empty-member override, and marks its embedded members removed so GET does
+// not fall back to the fixture and bring a deleted key back. Collections that do not
+// exist in the embedded fixtures are left alone. Must be called with s.mu held.
+func (s *MockServer) clearSecureBootCollectionLocked(collPath string) {
+	raw, err := dataFS.ReadFile(collPath)
+	if err != nil {
+		return
+	}
+	s.overrides[collPath] = Collection{Members: []Member{}}
+	var embedded Collection
+	if json.Unmarshal(raw, &embedded) == nil {
+		for _, m := range embedded.Members {
+			s.removed[resolvePath(m.OdataID)] = struct{}{}
+		}
+	}
+	// Remove any dynamically-added member overrides under this collection.
+	prefix := strings.TrimSuffix(collPath, "index.json")
+	for key := range s.overrides {
+		if strings.HasPrefix(key, prefix) && key != collPath {
+			delete(s.overrides, key)
+		}
+	}
+}
+
+// clearSecureBootDBCollectionsLocked empties the Certificates and Signatures
+// collections for the given database IDs. Must be called with s.mu held.
+func (s *MockServer) clearSecureBootDBCollectionsLocked(dbsBasePath string, dbIDs []string) {
+	for _, id := range dbIDs {
+		for _, sub := range []string{"Certificates", "Signatures"} {
+			s.clearSecureBootCollectionLocked(resolvePath(dbsBasePath + "/" + id + "/" + sub))
+		}
+	}
+}
+
+// restoreSecureBootCollectionLocked restores one Certificates or Signatures collection
+// to its embedded fixture data and drops dynamically-added members and removal marks
+// under it. Must be called with s.mu held.
+func (s *MockServer) restoreSecureBootCollectionLocked(collPath string) {
+	if _, err := dataFS.ReadFile(collPath); err == nil {
+		s.resetResourceFromEmbeddedLocked(collPath)
+	}
+	// Remove dynamically-added member overrides so embedded members are served.
+	prefix := strings.TrimSuffix(collPath, "index.json")
+	for key := range s.overrides {
+		if strings.HasPrefix(key, prefix) && key != collPath {
+			delete(s.overrides, key)
+		}
+	}
+	for key := range s.removed {
+		if strings.HasPrefix(key, prefix) {
+			delete(s.removed, key)
+		}
+	}
+}
+
+// restoreSecureBootDBCollectionsLocked restores the Certificates and Signatures
+// collections to their embedded fixture data for the given database IDs.
+// Must be called with s.mu held.
+func (s *MockServer) restoreSecureBootDBCollectionsLocked(dbsBasePath string, dbIDs []string) {
+	for _, id := range dbIDs {
+		for _, sub := range []string{"Certificates", "Signatures"} {
+			s.restoreSecureBootCollectionLocked(resolvePath(dbsBasePath + "/" + id + "/" + sub))
+		}
+	}
+}
+
+// restoreSecureBootDefaultsLocked implements ResetAllKeysToDefault. For each writable
+// database it replaces the Certificates and Signatures collections with the contents of
+// the matching "<id>Default" database (for example dbDefault), which is what a real BMC
+// restores, rather than the initial test fixture. The embedded Default databases are
+// partial: where one has no counterpart collection, the fixture contents are kept.
+// Must be called with s.mu held.
+func (s *MockServer) restoreSecureBootDefaultsLocked(dbsBasePath string, dbIDs []string) {
+	for _, id := range dbIDs {
+		for _, sub := range []string{"Certificates", "Signatures"} {
+			collPath := resolvePath(dbsBasePath + "/" + id + "/" + sub)
+			defaultColl := dbsBasePath + "/" + id + "Default/" + sub
+			raw, err := dataFS.ReadFile(resolvePath(defaultColl))
+			if err != nil {
+				// No default for this collection: fall back to the fixture for it alone.
+				s.restoreSecureBootCollectionLocked(collPath)
+				continue
+			}
+			var def Collection
+			if err := json.Unmarshal(raw, &def); err != nil {
+				s.log.Error(err, "Failed to parse default Secure Boot collection", "path", defaultColl)
+				continue
+			}
+
+			// Start from an empty collection so no fixture or dynamic member leaks through.
+			s.clearSecureBootCollectionLocked(collPath)
+			members := make([]Member, 0, len(def.Members))
+			for _, m := range def.Members {
+				// Resolve the member by ID inside the Default database rather than by the
+				// collection's @odata.id link: the embedded dbxDefault collection links to
+				// db/Signatures/1, which belongs to a different database.
+				memberID := path.Base(m.OdataID)
+				member, err := s.loadResourceLocked(resolvePath(defaultColl + "/" + memberID))
+				if err != nil {
+					s.log.Error(err, "Failed to load default Secure Boot member", "uri", m.OdataID)
+					continue
+				}
+				uri := dbsBasePath + "/" + id + "/" + sub + "/" + memberID
+				member["@odata.id"] = uri
+				s.overrides[resolvePath(uri)] = member
+				members = append(members, Member{OdataID: uri})
+			}
+			s.overrides[collPath] = Collection{Members: members}
+		}
+	}
 }
 
 func (s *MockServer) handleBMCReset(w http.ResponseWriter, r *http.Request, body []byte) {
@@ -1335,11 +1534,14 @@ func (s *MockServer) parseResetType(body []byte, offStates, onStates, resetState
 	}
 }
 
-func (s *MockServer) doPowerOff(systemPath string) {
+func (s *MockServer) doPowerOff(systemPath string, gen int64) {
 	time.Sleep(50 * time.Millisecond)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if s.systemGen[systemPath] != gen {
+		return // superseded by ResetSystemState; discard
+	}
 	if base, ok := s.overrides[systemPath].(map[string]any); ok {
 		base["PowerState"] = PowerOffState
 		s.setLocked(base, false)
@@ -1347,45 +1549,51 @@ func (s *MockServer) doPowerOff(systemPath string) {
 	}
 }
 
-func (s *MockServer) doPowerOn(systemPath, basePath string) {
+func (s *MockServer) doPowerOn(systemPath, basePath string, gen int64) {
 	time.Sleep(50 * time.Millisecond)
-	s.activateLenovoPendingFirmware()
+	s.activateLenovoPendingFirmware(systemPath, gen)
 
 	s.mu.Lock()
-	if base, ok := s.overrides[systemPath].(map[string]any); ok {
-		base["PowerState"] = PowerOnState
-		s.setLocked(base, false)
-		s.log.Info("Powered on the system")
+	if s.systemGen[systemPath] == gen {
+		if base, ok := s.overrides[systemPath].(map[string]any); ok {
+			base["PowerState"] = PowerOnState
+			s.setLocked(base, false)
+			s.log.Info("Powered on the system")
+		}
 	}
 	s.mu.Unlock()
 
-	if err := s.applyPendingBiosSettings(basePath); err != nil {
+	if err := s.applyPendingBiosSettings(systemPath, basePath, gen); err != nil {
 		s.log.Error(err, "Failed to apply pending BIOS settings")
 	}
 }
 
-func (s *MockServer) doPowerReset(systemPath, basePath string) {
+func (s *MockServer) doPowerReset(systemPath, basePath string, gen int64) {
 	time.Sleep(50 * time.Millisecond)
 	s.mu.Lock()
-	if base, ok := s.overrides[systemPath].(map[string]any); ok {
-		base["PowerState"] = PowerOffState
-		s.log.Info("Powered off the system")
+	if s.systemGen[systemPath] == gen {
+		if base, ok := s.overrides[systemPath].(map[string]any); ok {
+			base["PowerState"] = PowerOffState
+			s.log.Info("Powered off the system")
+		}
 	}
 	s.mu.Unlock()
 
 	time.Sleep(50 * time.Millisecond)
 
-	s.activateLenovoPendingFirmware()
+	s.activateLenovoPendingFirmware(systemPath, gen)
 
 	s.mu.Lock()
-	if base, ok := s.overrides[systemPath].(map[string]any); ok {
-		base["PowerState"] = PowerOnState
-		s.setLocked(base, false)
-		s.log.Info("Powered on the system")
+	if s.systemGen[systemPath] == gen {
+		if base, ok := s.overrides[systemPath].(map[string]any); ok {
+			base["PowerState"] = PowerOnState
+			s.setLocked(base, false)
+			s.log.Info("Powered on the system")
+		}
 	}
 	s.mu.Unlock()
 
-	if err := s.applyPendingBiosSettings(basePath); err != nil {
+	if err := s.applyPendingBiosSettings(systemPath, basePath, gen); err != nil {
 		s.log.Error(err, "Failed to apply pending BIOS settings")
 	}
 }
@@ -1689,12 +1897,18 @@ func (s *MockServer) applyBiosSettings(urlPath string, update map[string]any) er
 	return nil
 }
 
-func (s *MockServer) applyPendingBiosSettings(basePath string) error {
+func (s *MockServer) applyPendingBiosSettings(systemPath, basePath string, gen int64) error {
 	pendingPath := resolvePath(path.Join(basePath, biosSettingsPathSuffix))
 	currentPath := resolvePath(path.Join(basePath, "Bios"))
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	// A newer ResetSystemState supersedes this power operation: leave the staged
+	// settings untouched so they apply on the next real power cycle.
+	if s.systemGen[systemPath] != gen {
+		return nil
+	}
 
 	pending, err := s.loadResourceLocked(pendingPath)
 	if err != nil {
@@ -1754,6 +1968,10 @@ func (s *MockServer) loadResourceLocked(filePath string) (map[string]any, error)
 			return nil, fmt.Errorf("%w: unmarshal collection: %w", errCorruptJSON, err)
 		}
 		return result, nil
+	}
+
+	if _, gone := s.removed[filePath]; gone {
+		return nil, fmt.Errorf("%w: %s was removed", errNotFound, filePath)
 	}
 
 	data, err := dataFS.ReadFile(filePath)
@@ -1904,6 +2122,188 @@ func (s *MockServer) ResetAccounts() {
 		}
 	}
 	s.accounts = loadAccountsFromEmbedded()
+}
+
+// SecureBootStateInfo holds the current Secure Boot flags as tracked by the mock.
+type SecureBootStateInfo struct {
+	Enabled bool
+	Mode    string
+}
+
+// GetSecureBootState returns the current SecureBootEnable flag and SecureBootMode
+// for the given system path (e.g. "/redfish/v1/Systems/437XR1138R2"). Returns
+// zero value if the resource cannot be loaded.
+func (s *MockServer) GetSecureBootState(systemPath string) SecureBootStateInfo {
+	sbPath := resolvePath(systemPath + "/SecureBoot")
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	res, err := s.loadResourceLocked(sbPath)
+	if err != nil {
+		return SecureBootStateInfo{}
+	}
+	enabled, _ := res["SecureBootEnable"].(bool)
+	mode, _ := res["SecureBootMode"].(string)
+	return SecureBootStateInfo{Enabled: enabled, Mode: mode}
+}
+
+// ResetSecureBootState restores the SecureBoot resource and all writable database
+// collections to their embedded fixture defaults. Call this in AfterEach to
+// ensure a clean slate between Secure Boot tests.
+func (s *MockServer) ResetSecureBootState(systemPath string) {
+	sbPath := resolvePath(systemPath + "/SecureBoot")
+	dbsBasePath := systemPath + "/SecureBoot/SecureBootDatabases"
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.resetResourceFromEmbeddedLocked(sbPath)
+	s.restoreSecureBootDBCollectionsLocked(dbsBasePath, secureBootWritableDatabases)
+}
+
+// HoldPowerOperations makes every power worker started after this call block before it
+// does any work, until the returned release function is called. Tests use it to
+// supersede an in-flight power operation deterministically (hold, call
+// ResetSystemState, release) instead of racing the worker's sleep. release is safe to
+// call more than once.
+func (s *MockServer) HoldPowerOperations() (release func()) {
+	gate := make(chan struct{})
+	s.mu.Lock()
+	s.powerGate = gate
+	s.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.mu.Lock()
+			if s.powerGate == gate {
+				s.powerGate = nil
+			}
+			s.mu.Unlock()
+			close(gate)
+		})
+	}
+}
+
+// WaitForPowerOperations blocks until every power worker started so far has finished.
+func (s *MockServer) WaitForPowerOperations() {
+	s.powerWG.Wait()
+}
+
+// RemoveSecureBootLink removes the SecureBoot link from the system resource so tests
+// can simulate a BMC that does not expose Redfish SecureBoot. ResetSystemState restores it.
+func (s *MockServer) RemoveSecureBootLink(systemPath string) {
+	systemFilePath := resolvePath(systemPath)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.loadResourceLocked(systemFilePath)
+	if err != nil {
+		s.log.Error(err, "Failed to load system resource", "path", systemFilePath)
+		return
+	}
+	delete(res, "SecureBoot")
+	s.overrides[systemFilePath] = res
+}
+
+// ResetSystemState restores the system resource to the embedded fixture (PowerState=On,
+// no lock) and increments the generation counter so any in-flight power goroutines
+// from a previous test become no-ops.
+// Call this in BeforeEach/AfterEach to ensure a clean slate between tests.
+func (s *MockServer) ResetSystemState(systemPath string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.systemGen[resolvePath(systemPath)]++
+	// Restore from embedded fixture so the lock field is explicitly cleared.
+	// Deleting the override would also re-read the fixture on demand, but an
+	// in-flight goroutine that was waiting to unlock might never run (its
+	// generation no longer matches), leaving the system perpetually locked.
+	s.resetResourceFromEmbeddedLocked(resolvePath(systemPath))
+}
+
+// SetSecureBootMode directly sets SecureBootMode and SecureBootEnable on the
+// SecureBoot resource for the given system. Use in tests to simulate the
+// mode transitions a real BMC applies after a reboot.
+// mode should be one of "SetupMode", "UserMode", "AuditMode", "DeployedMode".
+func (s *MockServer) SetSecureBootMode(systemPath, mode string) {
+	sbPath := resolvePath(systemPath + "/SecureBoot")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.loadResourceLocked(sbPath)
+	if err != nil {
+		s.log.Error(err, "SetSecureBootMode: could not load SecureBoot resource", "path", sbPath)
+		return
+	}
+	res["SecureBootMode"] = mode
+	s.overrides[sbPath] = res
+}
+
+// SetSecureBootEnable directly sets the SecureBootEnable flag on the SecureBoot
+// resource for the given system. Use in tests to simulate a server that already
+// has Secure Boot enabled before the controller acts.
+func (s *MockServer) SetSecureBootEnable(systemPath string, enable bool) {
+	sbPath := resolvePath(systemPath + "/SecureBoot")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.loadResourceLocked(sbPath)
+	if err != nil {
+		s.log.Error(err, "SetSecureBootEnable: could not load SecureBoot resource", "path", sbPath)
+		return
+	}
+	res["SecureBootEnable"] = enable
+	s.overrides[sbPath] = res
+}
+
+// SetBIOSAttribute sets a single attribute on the current Bios resource of the given
+// system, simulating a BIOS value already applied by the platform (for example Dell's
+// SecureBootPolicy). Use ResetBIOSSettings to restore the fixture.
+func (s *MockServer) SetBIOSAttribute(systemPath, name string, value any) {
+	biosPath := resolvePath(systemPath + "/Bios")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.loadResourceLocked(biosPath)
+	if err != nil {
+		s.log.Error(err, "SetBIOSAttribute: could not load Bios resource", "path", biosPath)
+		return
+	}
+	attrs, ok := res[attributesKey].(map[string]any)
+	if !ok {
+		attrs = map[string]any{}
+		res[attributesKey] = attrs
+	}
+	attrs[name] = value
+	s.overrides[biosPath] = res
+}
+
+// GetPendingBIOSAttributes returns a copy of the attributes staged in the system's
+// Bios/Settings resource that have not yet been applied by a reboot.
+func (s *MockServer) GetPendingBIOSAttributes(systemPath string) map[string]any {
+	settingsPath := resolvePath(systemPath + "/Bios/Settings")
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	res, err := s.loadResourceLocked(settingsPath)
+	if err != nil {
+		s.log.Error(err, "GetPendingBIOSAttributes: could not load Bios/Settings resource", "path", settingsPath)
+		return nil
+	}
+	attrs, _ := res[attributesKey].(map[string]any)
+	return attrs
+}
+
+// SetSecureBootCurrentBoot sets the SecureBootCurrentBoot field to simulate
+// whether Secure Boot was active on the most recent boot. Pass true to set
+// "Enabled", false to set "Disabled". Use in tests to simulate the
+// EnabledOnBoot state a real BMC reports after rebooting with SB active.
+func (s *MockServer) SetSecureBootCurrentBoot(systemPath string, active bool) {
+	sbPath := resolvePath(systemPath + "/SecureBoot")
+	val := "Disabled"
+	if active {
+		val = "Enabled"
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res, err := s.loadResourceLocked(sbPath)
+	if err != nil {
+		s.log.Error(err, "SetSecureBootCurrentBoot: could not load SecureBoot resource", "path", sbPath)
+		return
+	}
+	res["SecureBootCurrentBoot"] = val
+	s.overrides[sbPath] = res
 }
 
 // SetResourceETag sets the ETag for the resource at urlPath.

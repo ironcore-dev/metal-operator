@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -171,6 +172,10 @@ func (r *ServerReconciler) reconcile(ctx context.Context, server *metalv1alpha1.
 
 	if err := r.updateServerStatus(ctx, bmcClient, server); err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to update server status: %w", err)
+	}
+
+	if err := r.updateSecureBootStatus(ctx, bmcClient, server); err != nil {
+		return ctrl.Result{}, fmt.Errorf("failed to update server secure boot status: %w", err)
 	}
 
 	if err := r.applyBootOrder(ctx, bmcClient, server); err != nil {
@@ -665,7 +670,45 @@ func (r *ServerReconciler) resolvePreParkState(server *metalv1alpha1.Server) met
 	return metalv1alpha1.ServerStateAvailable
 }
 
+// isSecureBootUnsupported reports whether err confirms that the BMC has no usable
+// Redfish SecureBoot resource, as opposed to a transient failure.
+func isSecureBootUnsupported(err error) bool {
+	if errors.Is(err, bmc.ErrNotSupported) {
+		return true
+	}
+	var redfishErr *schemas.Error
+	return errors.As(err, &redfishErr) && redfishErr.HTTPReturnedStatusCode == http.StatusNotFound
+}
+
 // updates the Server status which can be changed via Spec
+func (r *ServerReconciler) updateSecureBootStatus(ctx context.Context, bmcClient bmc.BMC, server *metalv1alpha1.Server) error {
+	sbState, err := bmcClient.GetSecureBootState(ctx, server.Spec.SystemURI)
+	if err != nil {
+		// Not all vendors expose the Redfish SecureBoot resource; treat as non-fatal.
+		if !isSecureBootUnsupported(err) || server.Status.SecureBoot == nil {
+			// Transient failures keep the last known value.
+			return nil
+		}
+		// The resource is confirmed absent (e.g. after a BMCRef change): drop the stale status.
+		serverBase := server.DeepCopy()
+		server.Status.SecureBoot = nil
+		if err := r.Status().Patch(ctx, server, client.MergeFrom(serverBase)); err != nil {
+			return fmt.Errorf("failed to clear Server SecureBoot status: %w", err)
+		}
+		return nil
+	}
+	want := &metalv1alpha1.SecureBootStatus{Enabled: sbState.Enabled}
+	if server.Status.SecureBoot != nil && *server.Status.SecureBoot == *want {
+		return nil
+	}
+	serverBase := server.DeepCopy()
+	server.Status.SecureBoot = want
+	if err := r.Status().Patch(ctx, server, client.MergeFrom(serverBase)); err != nil {
+		return fmt.Errorf("failed to patch Server SecureBoot status: %w", err)
+	}
+	return nil
+}
+
 func (r *ServerReconciler) updateServerStatus(ctx context.Context, bmcClient bmc.BMC, server *metalv1alpha1.Server) error {
 	log := ctrl.LoggerFrom(ctx)
 	if server.Spec.BMCRef == nil && server.Spec.BMC == nil {

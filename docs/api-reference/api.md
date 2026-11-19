@@ -513,6 +513,22 @@ _Appears in:_
 
 
 
+#### SecureBootStatus
+
+
+
+SecureBootStatus holds the Secure Boot state reported by the BMC.
+
+
+
+_Appears in:_
+- [ServerStatus](#serverstatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `enabled` _boolean_ | Enabled reflects the persisted SecureBootEnable flag on the BMC. |  |  |
+
+
 #### Server
 
 
@@ -823,6 +839,7 @@ _Appears in:_
 | `processors` _[Processor](#processor) array_ | Processors is a list of Processors associated with the server. |  | Optional: \{\} <br /> |
 | `storages` _[Storage](#storage) array_ | Storages is a list of storages associated with the server. |  | Optional: \{\} <br /> |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.36/#condition-v1-meta) array_ | Conditions represents the latest available observations of the server's current state. |  | Optional: \{\} <br /> |
+| `secureBoot` _[SecureBootStatus](#securebootstatus)_ | SecureBoot holds the current UEFI Secure Boot state as reported by the BMC.<br />Absent if the BMC does not expose the Redfish SecureBoot resource. |  | Optional: \{\} <br /> |
 
 
 #### Storage

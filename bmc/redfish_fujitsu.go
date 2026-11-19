@@ -159,3 +159,34 @@ func nonEmptySlice(s string) []string {
 	}
 	return []string{s}
 }
+
+// EnrollCertificate is not supported on Fujitsu iRMC. The Fujitsu Redfish
+// schema (SecureBoot.v1_0_7) does not include SecureBootDatabases; key
+// enrollment must be performed via the iRMC UI or a vendor-specific mechanism.
+func (f *FujitsuRedfishBMC) EnrollCertificate(_ context.Context, _ string, _ string, _ string) error {
+	return ErrNotSupported
+}
+
+// EnrollHash is not supported on Fujitsu iRMC for the same reason.
+func (f *FujitsuRedfishBMC) EnrollHash(_ context.Context, _ string, _ string, _ string) error {
+	return ErrNotSupported
+}
+
+// ResetSecureBootKeys is not supported on Fujitsu iRMC. The SecureBoot resource
+// captured from a PRIMERGY RX2540 M8 (iRMC 3.13S) has no #SecureBoot.ResetKeys
+// action (Actions only holds an empty Oem object), so there is nothing to POST to.
+func (f *FujitsuRedfishBMC) ResetSecureBootKeys(_ context.Context, _ string, _ SecureBootResetType) error {
+	return ErrNotSupported
+}
+
+// SetSecureBootEnabled is not supported through standard Redfish on Fujitsu iRMC.
+// On the same capture the SecureBoot resource is read-only (Allow: GET) and reports
+// SecureBootEnable as null, so the base PATCH cannot work.
+//
+// iRMC does expose an "AttemptSecureBoot" BIOS attribute (Enabled/Disabled), which is
+// probably the real switch. It has not been verified on hardware and is not used here;
+// supporting it would be a Fujitsu-specific implementation, like the Dell one that
+// writes the SecureBoot BIOS attribute.
+func (f *FujitsuRedfishBMC) SetSecureBootEnabled(_ context.Context, _ string, _ bool) error {
+	return ErrNotSupported
+}

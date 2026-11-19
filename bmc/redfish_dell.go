@@ -1273,3 +1273,104 @@ func getJSON(c schemas.Client, uri string, v any) error {
 	}
 	return json.Unmarshal(body, v)
 }
+
+// dellSecureBootPolicyAttribute is the Dell iDRAC BIOS attribute that gates
+// custom Secure Boot key enrollment. Values are "Standard" and "Custom".
+const dellSecureBootPolicyAttribute = "SecureBootPolicy"
+
+// dellSecureBootAttribute is the Dell iDRAC BIOS attribute that enables or
+// disables Secure Boot. Values are "Enabled" and "Disabled". The standard
+// Redfish SecureBoot resource's SecureBootEnable property is read-only on Dell
+// (SYS427), so enable/disable must go through this BIOS attribute instead.
+const dellSecureBootAttribute = "SecureBoot"
+
+// readBiosAttribute reads a single BIOS attribute from the Bios resource's
+// Attributes map directly. Unlike GetBiosAttributeValues it does not enumerate
+// the attribute registries, which can 404 on iDRACs that reference missing NIC
+// registries and would otherwise fail the whole read.
+func (r *DellRedfishBMC) readBiosAttribute(ctx context.Context, systemURI, name string) (string, bool, error) {
+	system, err := r.getSystemFromUri(ctx, systemURI)
+	if err != nil {
+		return "", false, err
+	}
+	bios, err := system.Bios()
+	if err != nil {
+		return "", false, err
+	}
+	if bios == nil {
+		// gofish returns (nil, nil) when the system has no Bios link.
+		return "", false, fmt.Errorf("system %s has no Bios resource: %w", systemURI, ErrNotSupported)
+	}
+	v, ok := bios.Attributes[name]
+	if !ok {
+		return "", false, nil
+	}
+	s, ok := v.(string)
+	return s, ok, nil
+}
+
+// GetSecureBootState augments the base Secure Boot state with the Dell
+// SecureBootPolicy BIOS attribute, which the standard Redfish SecureBoot
+// resource does not expose. A failure to read the policy is non-fatal: the
+// base Enabled/Mode/CurrentBoot fields are what the controller gates on, so a
+// missing policy only leaves Policy empty.
+func (r *DellRedfishBMC) GetSecureBootState(ctx context.Context, systemURI string) (*SecureBootState, error) {
+	state, err := r.RedfishBaseBMC.GetSecureBootState(ctx, systemURI)
+	if err != nil {
+		return nil, err
+	}
+	policy, ok, err := r.readBiosAttribute(ctx, systemURI, dellSecureBootPolicyAttribute)
+	if err != nil {
+		log := ctrl.LoggerFrom(ctx)
+		log.V(1).Info("Could not read SecureBootPolicy BIOS attribute; leaving Policy empty", "error", err)
+		return state, nil
+	}
+	if ok {
+		state.Policy = SecureBootPolicy(policy)
+	}
+	return state, nil
+}
+
+// SetSecureBootEnabled stages the Dell BIOS attribute SecureBoot=Enabled/Disabled.
+// The base implementation PATCHes the Redfish SecureBoot resource's
+// SecureBootEnable property, which is read-only on Dell (SYS427); the BIOS
+// attribute is the writable path. The change applies on the next reboot.
+func (r *DellRedfishBMC) SetSecureBootEnabled(ctx context.Context, systemURI string, enable bool) error {
+	value := "Disabled"
+	if enable {
+		value = "Enabled"
+	}
+	attrs := schemas.SettingsAttributes{dellSecureBootAttribute: value}
+	if err := r.SetBiosAttributesOnReset(ctx, systemURI, attrs); err != nil {
+		return fmt.Errorf("stage %s=%s: %w", dellSecureBootAttribute, value, err)
+	}
+	return nil
+}
+
+// EnsureCustomKeyPolicy stages SecureBootPolicy=Custom, under which the custom key
+// databases are writable (the factory Standard policy makes them read-only). The change
+// is applied on the next reboot, so it rides the ClearingKeys reboot.
+//
+// It stages Custom even when the applied policy already is Custom: an earlier caller may
+// have staged Standard for the next reboot, and that pending value would replace the
+// applied one. gofish compares the request with the pending settings first, so when
+// nothing conflicts no PATCH is sent.
+//
+// Unlike GetSecureBootState, which tolerates a failed policy read so that the state can
+// still be inspected, this reads the BIOS attribute and returns the error if that fails:
+// an unreadable BIOS is unknown, and must not lead to a blind write.
+func (r *DellRedfishBMC) EnsureCustomKeyPolicy(ctx context.Context, systemURI string) error {
+	if _, err := r.RedfishBaseBMC.GetSecureBootState(ctx, systemURI); err != nil {
+		return err
+	}
+	if _, _, err := r.readBiosAttribute(ctx, systemURI, dellSecureBootPolicyAttribute); err != nil {
+		return fmt.Errorf("read %s: %w", dellSecureBootPolicyAttribute, err)
+	}
+	attrs := schemas.SettingsAttributes{
+		dellSecureBootPolicyAttribute: string(SecureBootPolicyCustom),
+	}
+	if err := r.SetBiosAttributesOnReset(ctx, systemURI, attrs); err != nil {
+		return fmt.Errorf("stage %s=Custom: %w", dellSecureBootPolicyAttribute, err)
+	}
+	return nil
+}

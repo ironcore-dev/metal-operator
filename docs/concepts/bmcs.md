@@ -7,7 +7,7 @@ corresponding [`Server`](servers.md) resources.
 
 ## Example BMC Resource
 
-Using `endpointRef`:
+Using the deprecated `endpointRef` (prefer inline `access` for new resources):
 
 ```yaml
 apiVersion: metal.ironcore.dev/v1alpha1
@@ -29,7 +29,7 @@ spec:
   hostname: my-bmc.region.cloud.com
 ```
 
-Using inline `endpoint`:
+Using inline `access`:
 
 ```yaml
 apiVersion: metal.ironcore.dev/v1alpha1
@@ -84,7 +84,7 @@ The BMC CRD is essential for managing and monitoring BMC devices. It is used to:
 
 The `BMCReconciler` is a controller that processes BMC resources to:
 
-1. **Access BMC Device**: Uses the `endpointRef` or `endpoint`, along with `bmcSecretRef`, to establish a connection 
+1. **Access BMC Device**: Uses `access` or the deprecated `endpointRef`, along with `bmcSecretRef`, to establish a connection
 with the BMC using the specified `protocol`.
 
 2. **Retrieve BMC Information**: Gathers details such as manufacturer, model, serial number, firmware version, and 

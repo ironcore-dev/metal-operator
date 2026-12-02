@@ -790,10 +790,14 @@ var _ = Describe("Server Controller", func() {
 				metav1.SetMetaDataAnnotation(&server.ObjectMeta, metalv1alpha1.OperationAnnotation, metalv1alpha1.OperationAnnotationUnpark)
 			})).Should(Succeed())
 
-			By("Ensuring the server resumes despite the Storage error")
+			By("Ensuring the server resumes despite the Storage error and InventoryAvailable reflects the partial fetch")
 			Eventually(Object(server)).Should(SatisfyAll(
 				HaveField("Status.State", metalv1alpha1.ServerStateAvailable),
 				HaveField("Annotations", Not(HaveKey(metalv1alpha1.PreParkStateAnnotation))),
+				HaveField("Status.Conditions", ContainElement(SatisfyAll(
+					HaveField("Type", ConditionInventoryAvailable),
+					HaveField("Status", metav1.ConditionFalse),
+				))),
 			))
 
 			Expect(k8sClient.Delete(ctx, server)).Should(Succeed())

@@ -169,9 +169,10 @@ func (r *ServerReconciler) reconcile(ctx context.Context, server *metalv1alpha1.
 	}
 	log.V(1).Info("Ensured finalizer has been added")
 
-	// Refresh the hardware inventory once it is missing (e.g. for servers that were
+	// Refresh the hardware inventory once it is missing or incomplete (e.g. for servers that were
 	// claimed before their first available-state pass), regardless of lifecycle state.
-	if server.Status.Manufacturer == "" {
+	inventoryUnavailable := meta.IsStatusConditionFalse(server.Status.Conditions, ConditionInventoryAvailable)
+	if server.Status.Manufacturer == "" || inventoryUnavailable {
 		if err := r.updateServerStatusFromSystemInfo(ctx, bmcClient, server); err != nil {
 			return ctrl.Result{}, fmt.Errorf("failed to update server status system info: %w", err)
 		}
@@ -690,9 +691,13 @@ func (r *ServerReconciler) updateServerStatusFromSystemInfo(ctx context.Context,
 	if err != nil {
 		return fmt.Errorf("failed to get system info for Server: %w", err)
 	}
+
+	var inventoryErrs []string
+
 	biosVersion, err := bmcClient.GetBiosVersion(ctx, server.Spec.SystemURI)
 	if err != nil {
 		log.Info("Could not retrieve BIOS version, keeping existing value", "error", err)
+		inventoryErrs = append(inventoryErrs, fmt.Sprintf("bios version: %v", err))
 	} else {
 		server.Status.BIOSVersion = biosVersion
 	}
@@ -702,8 +707,6 @@ func (r *ServerReconciler) updateServerStatusFromSystemInfo(ctx context.Context,
 	server.Status.Manufacturer = systemInfo.Manufacturer
 	server.Status.Model = systemInfo.Model
 	server.Status.TotalSystemMemory = &systemInfo.TotalSystemMemory
-
-	var inventoryErrs []string
 
 	processors, err := bmcClient.GetProcessors(ctx, server.Spec.SystemURI)
 	if err != nil {

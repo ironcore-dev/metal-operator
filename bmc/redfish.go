@@ -1387,3 +1387,94 @@ func (r *RedfishBaseBMC) DeleteEventSubscription(_ context.Context, uri string) 
 	}
 	return nil
 }
+
+// GenerateCSR generates a Certificate Signing Request using the BMC's key pair.
+func (r *RedfishBaseBMC) GenerateCSR(ctx context.Context, params CSRParameters) ([]byte, error) {
+	service := r.client.GetService()
+	certService, err := service.CertificateService()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get certificate service: %w", err)
+	}
+	if certService == nil {
+		return nil, fmt.Errorf("certificate service not available")
+	}
+
+	csrParams := &schemas.CertificateServiceGenerateCSRParameters{
+		CommonName:         params.CommonName,
+		AlternativeNames:   params.AlternativeNames,
+		Organization:       params.Organization,
+		OrganizationalUnit: params.OrganizationalUnit,
+		City:               params.City,
+		State:              params.State,
+		Country:            params.Country,
+		KeyPairAlgorithm:   params.KeyPairAlgorithm,
+		KeyBitLength:       params.KeyBitLength,
+	}
+
+	response, err := certService.GenerateCSR(csrParams)
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate CSR: %w", err)
+	}
+	if response == nil || response.CSRString == "" {
+		return nil, fmt.Errorf("empty CSR in response")
+	}
+
+	return []byte(response.CSRString), nil
+}
+
+// ReplaceCertificate installs a signed certificate on the BMC.
+func (r *RedfishBaseBMC) ReplaceCertificate(ctx context.Context, certificate, privateKey string) error {
+	service := r.client.GetService()
+	certService, err := service.CertificateService()
+	if err != nil {
+		return fmt.Errorf("failed to get certificate service: %w", err)
+	}
+	if certService == nil {
+		return fmt.Errorf("certificate service not available")
+	}
+
+	certLocations, err := certService.CertificateLocations()
+	if err != nil {
+		return fmt.Errorf("failed to get certificate locations: %w", err)
+	}
+	if certLocations == nil {
+		return fmt.Errorf("certificate locations not available")
+	}
+
+	certificates, err := certLocations.Certificates()
+	if err != nil {
+		return fmt.Errorf("failed to get certificates: %w", err)
+	}
+	if len(certificates) == 0 {
+		return fmt.Errorf("no certificate URI available for replacement")
+	}
+
+	certString := certificate
+	if privateKey != "" {
+		certString = certificate + "\n" + privateKey
+	}
+
+	replaceParams := &schemas.CertificateServiceReplaceCertificateParameters{
+		CertificateString: certString,
+		CertificateType:   schemas.PEMCertificateType,
+		CertificateURI:    certificates[0].ODataID,
+	}
+
+	taskInfo, err := certService.ReplaceCertificate(replaceParams)
+	if err != nil {
+		return fmt.Errorf("failed to replace certificate: %w", err)
+	}
+
+	if taskInfo != nil {
+		log := ctrl.LoggerFrom(ctx)
+		log.V(2).Info("Certificate replacement task created", "taskMonitor", taskInfo)
+	}
+
+	return nil
+}
+
+// GetCertificateInfo returns metadata about the BMC's current TLS certificate.
+// Not all vendors expose this via Redfish; returns ErrNotSupported when unavailable.
+func (r *RedfishBaseBMC) GetCertificateInfo(_ context.Context) (*CertificateInfo, error) {
+	return nil, ErrNotSupported
+}

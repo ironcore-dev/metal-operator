@@ -189,6 +189,56 @@ type EventSubscriber interface {
 	DeleteEventSubscription(ctx context.Context, uri string) error
 }
 
+// CertificateManager manages TLS certificates on the BMC via Redfish CertificateService.
+type CertificateManager interface {
+	// GenerateCSR generates a Certificate Signing Request using the BMC's key pair.
+	// The returned bytes are the PEM-encoded CSR.
+	GenerateCSR(ctx context.Context, params CSRParameters) ([]byte, error)
+
+	// ReplaceCertificate installs a signed certificate (and optional private key)
+	// on the BMC, replacing the current TLS certificate.
+	ReplaceCertificate(ctx context.Context, certificate, privateKey string) error
+
+	// GetCertificateInfo returns metadata about the BMC's current TLS certificate.
+	GetCertificateInfo(ctx context.Context) (*CertificateInfo, error)
+}
+
+// CSRParameters holds the subject and key parameters for a GenerateCSR request.
+type CSRParameters struct {
+	// CommonName is the FQDN or IP address of the BMC.
+	CommonName string
+	// AlternativeNames is a list of Subject Alternative Names (DNS or IP).
+	AlternativeNames []string
+	// Organization is the O field in the certificate subject.
+	Organization string
+	// OrganizationalUnit is the OU field in the certificate subject.
+	OrganizationalUnit string
+	// City is the L (locality) field in the certificate subject.
+	City string
+	// State is the ST field in the certificate subject.
+	State string
+	// Country is the two-letter C field in the certificate subject.
+	Country string
+	// KeyPairAlgorithm is the key algorithm, e.g. "RSA" or "EC".
+	KeyPairAlgorithm string
+	// KeyBitLength is the bit length for the key pair, e.g. 2048 or 4096.
+	KeyBitLength int
+}
+
+// CertificateInfo holds read-only metadata about the BMC's installed TLS certificate.
+type CertificateInfo struct {
+	// Subject is the certificate subject (e.g. "CN=bmc.example.com,O=Example Org").
+	Subject string
+	// Issuer is the certificate issuer DN.
+	Issuer string
+	// ValidFrom is the certificate's NotBefore date.
+	ValidFrom string
+	// ValidUntil is the certificate's NotAfter date.
+	ValidUntil string
+	// SerialNumber is the certificate's serial number.
+	SerialNumber string
+}
+
 // BMC is the union of every capability a Redfish BMC client may offer. It
 // exists so that constructors can return a single fully-featured value;
 // individual consumers should depend on the narrower capability interfaces
@@ -204,6 +254,7 @@ type BMC interface {
 	AccountManager
 	IndicatorController
 	EventSubscriber
+	CertificateManager
 
 	// Logout closes the BMC client connection by logging out.
 	Logout()

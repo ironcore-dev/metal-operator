@@ -180,6 +180,112 @@ func (r *HPERedfishBMC) CheckBMCPendingComponentUpgrade(ctx context.Context, com
 	return checkPendingComponentUpgrade(ctx, r.RedfishBaseBMC, componentType, r.hpeGetComponentFilters, r.hpeMatchesComponentFilter, r.hpeCheckPending)
 }
 
+// --- Certificate management overrides ---
+
+// hpeHttpsCertPath is the HPE iLO OEM endpoint for HTTPS certificate management.
+// HPE iLO does not expose a standard Redfish CertificateService, so we use this OEM path.
+const hpeHttpsCertPath = "SecurityService/HttpsCert"
+
+// GenerateCSR uses the HPE OEM endpoint HpeHttpsCert.GenerateCSR instead of the standard
+// Redfish CertificateService.GenerateCSR, which is not supported on HPE iLO.
+func (r *HPERedfishBMC) GenerateCSR(ctx context.Context, params CSRParameters) ([]byte, error) {
+	service := r.client.GetService()
+	manager, err := service.Managers()
+	if err != nil || len(manager) == 0 {
+		return nil, fmt.Errorf("failed to get managers: %w", err)
+	}
+
+	managerPath := manager[0].ODataID
+	client := service.GetClient()
+
+	generateURI := fmt.Sprintf("%s/%s/Actions/HpeHttpsCert.GenerateCSR/", managerPath, hpeHttpsCertPath)
+
+	payload := map[string]any{
+		"CommonName": params.CommonName,
+		"OrgName":    params.Organization,
+		"OrgUnit":    params.OrganizationalUnit,
+		"Country":    params.Country,
+		"State":      params.State,
+		"City":       params.City,
+		"IncludeIP":  false,
+	}
+
+	resp, err := client.Post(generateURI, payload)
+	if err != nil {
+		return nil, fmt.Errorf("failed to call HpeHttpsCert.GenerateCSR: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	var result map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return nil, fmt.Errorf("failed to decode GenerateCSR response: %w", err)
+	}
+
+	// The signed CSR may be returned inline, or requires a follow-up GET.
+	csrString, ok := result["Certificate"].(string)
+	if !ok || csrString == "" {
+		csrString, err = r.hpeFetchCSR(client, managerPath)
+		if err != nil {
+			return nil, fmt.Errorf("failed to fetch HPE CSR: %w", err)
+		}
+	}
+
+	return []byte(csrString), nil
+}
+
+// hpeFetchCSR retrieves the pending CSR from the HPE HttpsCert resource.
+func (r *HPERedfishBMC) hpeFetchCSR(client schemas.Client, managerPath string) (string, error) {
+	targetURI := fmt.Sprintf("%s/%s/", managerPath, hpeHttpsCertPath)
+	resp, err := client.Get(targetURI)
+	if err != nil {
+		return "", fmt.Errorf("GET %s failed: %w", targetURI, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	var data map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
+		return "", fmt.Errorf("failed to decode HttpsCert response: %w", err)
+	}
+
+	csr, ok := data["CertificateSigningRequest"].(string)
+	if !ok || csr == "" {
+		return "", fmt.Errorf("CertificateSigningRequest not found in HPE HttpsCert response")
+	}
+
+	return csr, nil
+}
+
+// ReplaceCertificate uses the HPE OEM HpeHttpsCert.ImportCertificate endpoint.
+func (r *HPERedfishBMC) ReplaceCertificate(ctx context.Context, certificate, _ string) error {
+	service := r.client.GetService()
+	managers, err := service.Managers()
+	if err != nil || len(managers) == 0 {
+		return fmt.Errorf("failed to get managers: %w", err)
+	}
+
+	managerPath := managers[0].ODataID
+	client := service.GetClient()
+
+	importURI := fmt.Sprintf("%s/%s/Actions/HpeHttpsCert.ImportCertificate/", managerPath, hpeHttpsCertPath)
+
+	payload := map[string]any{
+		"Certificate": certificate,
+	}
+
+	resp, err := client.Post(importURI, payload)
+	if err != nil {
+		return fmt.Errorf("failed to call HpeHttpsCert.ImportCertificate: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
+		body, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("ImportCertificate returned status %d: %s", resp.StatusCode, body)
+	}
+
+	return nil
+}
+
 func (r *HPERedfishBMC) hpeGetComponentFilters(componentType ComponentType) []string {
 	switch componentType {
 	case ComponentTypeBMC:

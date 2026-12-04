@@ -310,6 +310,22 @@ func isSubMap(main, sub map[string]any) bool {
 			if !ok || !isSubMap(vMainTyped, vSubTyped) {
 				return false
 			}
+		case []any:
+			// For arrays, check that every desired element is present as a prefix
+			// of the actual array. Some BMCs (e.g. Lenovo XCC) pad fixed-length
+			// arrays with empty strings on GET but reject empty strings on PATCH,
+			// so an exact match is not achievable. We consider the desired slice
+			// satisfied if the actual slice contains all desired elements at the
+			// same indices.
+			vMainSlice, ok := vMain.([]any)
+			if !ok || len(vMainSlice) < len(vSubTyped) {
+				return false
+			}
+			for i, elem := range vSubTyped {
+				if !reflect.DeepEqual(vMainSlice[i], elem) {
+					return false
+				}
+			}
 		default:
 			if !reflect.DeepEqual(vMain, vSub) {
 				return false

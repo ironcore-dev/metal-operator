@@ -223,9 +223,9 @@ func (r *HPERedfishBMC) GenerateCSR(ctx context.Context, params CSRParameters) (
 	if len(params.AlternativeNames) > 0 {
 		payload["SubjectAltName"] = strings.Join(params.AlternativeNames, ",")
 	}
-	if params.KeyBitLength != 0 {
-		payload["KeyBitLength"] = params.KeyBitLength
-	}
+	// KeyBitLength is not a documented parameter for HpeHttpsCert.GenerateCSR on iLO 6;
+	// HPE controls the key type via SecurityService/HttpsCert KeyType, not via the action payload.
+	// Sending unsupported fields can cause the request to fail on some firmware versions.
 
 	resp, err := client.Post(generateURI, payload)
 	if err != nil {

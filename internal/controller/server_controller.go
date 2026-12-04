@@ -169,15 +169,6 @@ func (r *ServerReconciler) reconcile(ctx context.Context, server *metalv1alpha1.
 	}
 	log.V(1).Info("Ensured finalizer has been added")
 
-	// Refresh the hardware inventory once it is missing (e.g. for servers that were
-	// claimed before their first available-state pass), regardless of lifecycle state.
-	if server.Status.Manufacturer == "" {
-		if err := r.updateServerStatusFromSystemInfo(ctx, bmcClient, server); err != nil {
-			return ctrl.Result{}, fmt.Errorf("failed to update server status system info: %w", err)
-		}
-		log.V(1).Info("Updated Server status system info")
-	}
-
 	if err := r.updateServerStatus(ctx, bmcClient, server); err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to update server status: %w", err)
 	}
@@ -186,6 +177,7 @@ func (r *ServerReconciler) reconcile(ctx context.Context, server *metalv1alpha1.
 		return ctrl.Result{}, fmt.Errorf("failed to apply server BIOS boot order: %w", err)
 	}
 
+	preTransitionState := server.Status.State
 	_, err = r.ensureServerStateTransition(ctx, bmcClient, server)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to ensure server state transition: %w", err)
@@ -194,6 +186,21 @@ func (r *ServerReconciler) reconcile(ctx context.Context, server *metalv1alpha1.
 	// we need to update the ServerStatus after state transition to make sure it reflects the changes done
 	if err := r.updateServerStatus(ctx, bmcClient, server); err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to update server status: %w", err)
+	}
+
+	// Refresh the hardware inventory once it is missing or incomplete (e.g. for servers that were
+	// claimed before their first available-state pass), regardless of lifecycle state. Evaluated
+	// after state transition so resumeParkedServer's inventory update is visible in-memory.
+	// A failure here is non-fatal: log it and continue; the next resync will retry.
+	// Skip when the server was just unparked: resumeParkedServer already attempted the refresh,
+	// and repeating it here would double the latency on every InventoryAvailable=False reconcile.
+	inventoryAttemptedByTransition := preTransitionState == metalv1alpha1.ServerStateParked
+	if !inventoryAttemptedByTransition && (server.Status.Manufacturer == "" || meta.IsStatusConditionFalse(server.Status.Conditions, ConditionInventoryAvailable)) {
+		if err := r.updateServerStatusFromSystemInfo(ctx, bmcClient, server); err != nil {
+			log.Error(err, "Failed to update server status system info, will retry on next resync")
+		} else {
+			log.V(1).Info("Updated Server status system info")
+		}
 	}
 
 	log.V(1).Info("Reconciled Server")
@@ -690,11 +697,16 @@ func (r *ServerReconciler) updateServerStatusFromSystemInfo(ctx context.Context,
 	if err != nil {
 		return fmt.Errorf("failed to get system info for Server: %w", err)
 	}
+
+	var inventoryErrs []string
+
 	biosVersion, err := bmcClient.GetBiosVersion(ctx, server.Spec.SystemURI)
 	if err != nil {
-		return fmt.Errorf("failed to get BIOS version for Server: %w", err)
+		log.Info("Could not retrieve BIOS version, keeping existing value", "error", err)
+		inventoryErrs = append(inventoryErrs, fmt.Sprintf("bios version: %v", err))
+	} else {
+		server.Status.BIOSVersion = biosVersion
 	}
-	server.Status.BIOSVersion = biosVersion
 	server.Status.PowerState = metalv1alpha1.ServerPowerState(systemInfo.PowerState)
 	server.Status.SerialNumber = systemInfo.SerialNumber
 	server.Status.SKU = systemInfo.SKU
@@ -704,54 +716,82 @@ func (r *ServerReconciler) updateServerStatusFromSystemInfo(ctx context.Context,
 
 	processors, err := bmcClient.GetProcessors(ctx, server.Spec.SystemURI)
 	if err != nil {
-		return fmt.Errorf("failed to get processors for Server: %w", err)
-	}
-	server.Status.Processors = make([]metalv1alpha1.Processor, 0, len(processors))
-	for _, processor := range processors {
-		server.Status.Processors = append(server.Status.Processors, metalv1alpha1.Processor{
-			ID:             processor.ID,
-			Type:           processor.Type,
-			Architecture:   processor.Architecture,
-			InstructionSet: processor.InstructionSet,
-			Manufacturer:   processor.Manufacturer,
-			Model:          processor.Model,
-			MaxSpeedMHz:    processor.MaxSpeedMHz,
-			TotalCores:     processor.TotalCores,
-			TotalThreads:   processor.TotalThreads,
-		})
+		log.Info("Could not retrieve processor inventory, keeping existing value", "error", err)
+		inventoryErrs = append(inventoryErrs, fmt.Sprintf("processors: %v", err))
+	} else {
+		server.Status.Processors = make([]metalv1alpha1.Processor, 0, len(processors))
+		for _, processor := range processors {
+			server.Status.Processors = append(server.Status.Processors, metalv1alpha1.Processor{
+				ID:             processor.ID,
+				Type:           processor.Type,
+				Architecture:   processor.Architecture,
+				InstructionSet: processor.InstructionSet,
+				Manufacturer:   processor.Manufacturer,
+				Model:          processor.Model,
+				MaxSpeedMHz:    processor.MaxSpeedMHz,
+				TotalCores:     processor.TotalCores,
+				TotalThreads:   processor.TotalThreads,
+			})
+		}
 	}
 	storages, err := bmcClient.GetStorages(ctx, server.Spec.SystemURI)
 	if err != nil {
-		return fmt.Errorf("failed to get storages for Server: %w", err)
+		log.Info("Could not retrieve storage inventory, keeping existing value", "error", err)
+		inventoryErrs = append(inventoryErrs, fmt.Sprintf("storages: %v", err))
+	} else {
+		server.Status.Storages = nil
+		for _, storage := range storages {
+			metalStorage := metalv1alpha1.Storage{
+				Name:  storage.Name,
+				State: metalv1alpha1.StorageState(storage.State),
+			}
+			for _, drive := range storage.Drives {
+				metalStorage.Drives = append(metalStorage.Drives, metalv1alpha1.StorageDrive{
+					Name:      drive.Name,
+					Model:     drive.Model,
+					Vendor:    drive.Vendor,
+					Capacity:  resource.NewQuantity(drive.SizeBytes, resource.BinarySI),
+					Type:      string(drive.Type),
+					State:     metalv1alpha1.StorageState(drive.State),
+					MediaType: drive.MediaType,
+				})
+			}
+			metalStorage.Volumes = make([]metalv1alpha1.StorageVolume, 0, len(storage.Volumes))
+			for _, volume := range storage.Volumes {
+				metalStorage.Volumes = append(metalStorage.Volumes, metalv1alpha1.StorageVolume{
+					Name:        volume.Name,
+					Capacity:    resource.NewQuantity(volume.SizeBytes, resource.BinarySI),
+					State:       metalv1alpha1.StorageState(volume.State),
+					RAIDType:    string(volume.RAIDType),
+					VolumeUsage: volume.VolumeUsage,
+				})
+			}
+			server.Status.Storages = append(server.Status.Storages, metalStorage)
+		}
 	}
-	server.Status.Storages = nil
-	for _, storage := range storages {
-		metalStorage := metalv1alpha1.Storage{
-			Name:  storage.Name,
-			State: metalv1alpha1.StorageState(storage.State),
+
+	if len(inventoryErrs) > 0 {
+		if err := r.Conditions.UpdateSlice(
+			&server.Status.Conditions,
+			ConditionInventoryAvailable,
+			conditionutils.UpdateStatus(metav1.ConditionFalse),
+			conditionutils.UpdateReason(ReasonInventoryPartial),
+			conditionutils.UpdateMessage(strings.Join(inventoryErrs, "; ")),
+			conditionutils.UpdateObserved(server),
+		); err != nil {
+			return fmt.Errorf("failed to update InventoryAvailable condition: %w", err)
 		}
-		for _, drive := range storage.Drives {
-			metalStorage.Drives = append(metalStorage.Drives, metalv1alpha1.StorageDrive{
-				Name:      drive.Name,
-				Model:     drive.Model,
-				Vendor:    drive.Vendor,
-				Capacity:  resource.NewQuantity(drive.SizeBytes, resource.BinarySI),
-				Type:      string(drive.Type),
-				State:     metalv1alpha1.StorageState(drive.State),
-				MediaType: drive.MediaType,
-			})
+	} else {
+		if err := r.Conditions.UpdateSlice(
+			&server.Status.Conditions,
+			ConditionInventoryAvailable,
+			conditionutils.UpdateStatus(metav1.ConditionTrue),
+			conditionutils.UpdateReason(ReasonInventoryComplete),
+			conditionutils.UpdateMessage("All inventory data retrieved successfully"),
+			conditionutils.UpdateObserved(server),
+		); err != nil {
+			return fmt.Errorf("failed to update InventoryAvailable condition: %w", err)
 		}
-		metalStorage.Volumes = make([]metalv1alpha1.StorageVolume, 0, len(storage.Volumes))
-		for _, volume := range storage.Volumes {
-			metalStorage.Volumes = append(metalStorage.Volumes, metalv1alpha1.StorageVolume{
-				Name:        volume.Name,
-				Capacity:    resource.NewQuantity(volume.SizeBytes, resource.BinarySI),
-				State:       metalv1alpha1.StorageState(volume.State),
-				RAIDType:    string(volume.RAIDType),
-				VolumeUsage: volume.VolumeUsage,
-			})
-		}
-		server.Status.Storages = append(server.Status.Storages, metalStorage)
 	}
 
 	if err := r.Status().Patch(ctx, server, client.MergeFrom(serverBase)); err != nil {

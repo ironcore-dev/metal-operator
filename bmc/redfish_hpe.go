@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/stmcginnis/gofish/schemas"
 )
@@ -186,9 +187,19 @@ func (r *HPERedfishBMC) CheckBMCPendingComponentUpgrade(ctx context.Context, com
 // HPE iLO does not expose a standard Redfish CertificateService, so we use this OEM path.
 const hpeHttpsCertPath = "SecurityService/HttpsCert"
 
+// hpeCSRPollInterval is how long to wait between CSR availability polls.
+// HPE iLO documents that CSR generation can take up to ten minutes.
+const hpeCSRPollInterval = 10 * time.Second
+
 // GenerateCSR uses the HPE OEM endpoint HpeHttpsCert.GenerateCSR instead of the standard
 // Redfish CertificateService.GenerateCSR, which is not supported on HPE iLO.
+// Only RSA keys are supported; non-RSA KeyPairAlgorithm values return an error.
+// AlternativeNames are passed as a comma-separated SubjectAltName field.
 func (r *HPERedfishBMC) GenerateCSR(ctx context.Context, params CSRParameters) ([]byte, error) {
+	if params.KeyPairAlgorithm != "" && !strings.EqualFold(params.KeyPairAlgorithm, "RSA") {
+		return nil, fmt.Errorf("hpe iLO supports only RSA key generation; requested %q", params.KeyPairAlgorithm)
+	}
+
 	service := r.client.GetService()
 	manager, err := service.Managers()
 	if err != nil || len(manager) == 0 {
@@ -209,6 +220,12 @@ func (r *HPERedfishBMC) GenerateCSR(ctx context.Context, params CSRParameters) (
 		"City":       params.City,
 		"IncludeIP":  false,
 	}
+	if len(params.AlternativeNames) > 0 {
+		payload["SubjectAltName"] = strings.Join(params.AlternativeNames, ",")
+	}
+	if params.KeyBitLength != 0 {
+		payload["KeyBitLength"] = params.KeyBitLength
+	}
 
 	resp, err := client.Post(generateURI, payload)
 	if err != nil {
@@ -222,15 +239,34 @@ func (r *HPERedfishBMC) GenerateCSR(ctx context.Context, params CSRParameters) (
 	}
 
 	// The signed CSR may be returned inline, or requires a follow-up GET.
+	// HPE documents generation can take up to ten minutes; poll until available.
 	csrString, ok := result["Certificate"].(string)
 	if !ok || csrString == "" {
-		csrString, err = r.hpeFetchCSR(client, managerPath)
+		csrString, err = r.hpePollCSR(ctx, client, managerPath)
 		if err != nil {
 			return nil, fmt.Errorf("failed to fetch HPE CSR: %w", err)
 		}
 	}
 
 	return []byte(csrString), nil
+}
+
+// hpePollCSR polls the HPE HttpsCert resource until CertificateSigningRequest is populated
+// or the context deadline is exceeded. HPE iLO can take up to ten minutes to generate.
+func (r *HPERedfishBMC) hpePollCSR(ctx context.Context, client schemas.Client, managerPath string) (string, error) {
+	targetURI := fmt.Sprintf("%s/%s/", managerPath, hpeHttpsCertPath)
+	for {
+		csr, err := r.hpeFetchCSR(client, managerPath)
+		if err == nil && csr != "" {
+			return csr, nil
+		}
+
+		select {
+		case <-ctx.Done():
+			return "", fmt.Errorf("timed out waiting for HPE CSR at %s: %w", targetURI, ctx.Err())
+		case <-time.After(hpeCSRPollInterval):
+		}
+	}
 }
 
 // hpeFetchCSR retrieves the pending CSR from the HPE HttpsCert resource.
@@ -256,7 +292,14 @@ func (r *HPERedfishBMC) hpeFetchCSR(client schemas.Client, managerPath string) (
 }
 
 // ReplaceCertificate uses the HPE OEM HpeHttpsCert.ImportCertificate endpoint.
-func (r *HPERedfishBMC) ReplaceCertificate(ctx context.Context, certificate, _ string) error {
+// HPE iLO manages the private key internally (generated during GenerateCSR); supplying
+// an external private key is not supported and returns an explicit error.
+func (r *HPERedfishBMC) ReplaceCertificate(ctx context.Context, certificate, privateKey string) error {
+	if privateKey != "" {
+		return fmt.Errorf("hpe iLO does not support importing an external private key; " +
+			"use GenerateCSR to let the BMC generate its key, then import only the signed certificate")
+	}
+
 	service := r.client.GetService()
 	managers, err := service.Managers()
 	if err != nil || len(managers) == 0 {

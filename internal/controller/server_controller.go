@@ -169,16 +169,6 @@ func (r *ServerReconciler) reconcile(ctx context.Context, server *metalv1alpha1.
 	}
 	log.V(1).Info("Ensured finalizer has been added")
 
-	// Refresh the hardware inventory once it is missing or incomplete (e.g. for servers that were
-	// claimed before their first available-state pass), regardless of lifecycle state.
-	inventoryUnavailable := meta.IsStatusConditionFalse(server.Status.Conditions, ConditionInventoryAvailable)
-	if server.Status.Manufacturer == "" || inventoryUnavailable {
-		if err := r.updateServerStatusFromSystemInfo(ctx, bmcClient, server); err != nil {
-			return ctrl.Result{}, fmt.Errorf("failed to update server status system info: %w", err)
-		}
-		log.V(1).Info("Updated Server status system info")
-	}
-
 	if err := r.updateServerStatus(ctx, bmcClient, server); err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to update server status: %w", err)
 	}
@@ -195,6 +185,18 @@ func (r *ServerReconciler) reconcile(ctx context.Context, server *metalv1alpha1.
 	// we need to update the ServerStatus after state transition to make sure it reflects the changes done
 	if err := r.updateServerStatus(ctx, bmcClient, server); err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to update server status: %w", err)
+	}
+
+	// Refresh the hardware inventory once it is missing or incomplete (e.g. for servers that were
+	// claimed before their first available-state pass), regardless of lifecycle state. Evaluated
+	// after state transition so resumeParkedServer's inventory update is visible in-memory.
+	// A failure here is non-fatal: log it and continue; the next resync will retry.
+	if server.Status.Manufacturer == "" || meta.IsStatusConditionFalse(server.Status.Conditions, ConditionInventoryAvailable) {
+		if err := r.updateServerStatusFromSystemInfo(ctx, bmcClient, server); err != nil {
+			log.Error(err, "Failed to update server status system info, will retry on next resync")
+		} else {
+			log.V(1).Info("Updated Server status system info")
+		}
 	}
 
 	log.V(1).Info("Reconciled Server")

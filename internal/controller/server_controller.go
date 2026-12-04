@@ -169,16 +169,6 @@ func (r *ServerReconciler) reconcile(ctx context.Context, server *metalv1alpha1.
 	}
 	log.V(1).Info("Ensured finalizer has been added")
 
-	// Refresh the hardware inventory once it is missing or incomplete (e.g. for servers that were
-	// claimed before their first available-state pass), regardless of lifecycle state.
-	inventoryUnavailable := meta.IsStatusConditionFalse(server.Status.Conditions, ConditionInventoryAvailable)
-	if server.Status.Manufacturer == "" || inventoryUnavailable {
-		if err := r.updateServerStatusFromSystemInfo(ctx, bmcClient, server); err != nil {
-			return ctrl.Result{}, fmt.Errorf("failed to update server status system info: %w", err)
-		}
-		log.V(1).Info("Updated Server status system info")
-	}
-
 	if err := r.updateServerStatus(ctx, bmcClient, server); err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to update server status: %w", err)
 	}
@@ -187,6 +177,7 @@ func (r *ServerReconciler) reconcile(ctx context.Context, server *metalv1alpha1.
 		return ctrl.Result{}, fmt.Errorf("failed to apply server BIOS boot order: %w", err)
 	}
 
+	preTransitionState := server.Status.State
 	_, err = r.ensureServerStateTransition(ctx, bmcClient, server)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to ensure server state transition: %w", err)
@@ -195,6 +186,21 @@ func (r *ServerReconciler) reconcile(ctx context.Context, server *metalv1alpha1.
 	// we need to update the ServerStatus after state transition to make sure it reflects the changes done
 	if err := r.updateServerStatus(ctx, bmcClient, server); err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to update server status: %w", err)
+	}
+
+	// Refresh the hardware inventory once it is missing or incomplete (e.g. for servers that were
+	// claimed before their first available-state pass), regardless of lifecycle state. Evaluated
+	// after state transition so resumeParkedServer's inventory update is visible in-memory.
+	// A failure here is non-fatal: log it and continue; the next resync will retry.
+	// Skip when the server was just unparked: resumeParkedServer already attempted the refresh,
+	// and repeating it here would overwrite a partial-inventory condition set during unpark.
+	inventoryAttemptedByTransition := preTransitionState == metalv1alpha1.ServerStateParked
+	if !inventoryAttemptedByTransition && (server.Status.Manufacturer == "" || meta.IsStatusConditionFalse(server.Status.Conditions, ConditionInventoryAvailable)) {
+		if err := r.updateServerStatusFromSystemInfo(ctx, bmcClient, server); err != nil {
+			log.Error(err, "Failed to update server status system info, will retry on next resync")
+		} else {
+			log.V(1).Info("Updated Server status system info")
+		}
 	}
 
 	log.V(1).Info("Reconciled Server")
@@ -568,7 +574,7 @@ func (r *ServerReconciler) resumeParkedServer(ctx context.Context, bmcClient bmc
 
 	log.Info("Resuming Server from Parked state", "preParkState", prePark)
 	if err := r.updateServerStatusFromSystemInfo(ctx, bmcClient, server); err != nil {
-		return false, fmt.Errorf("failed to refresh server system info on resume: %w", err)
+		log.Error(err, "Failed to refresh server system info on resume, will retry on next resync")
 	}
 
 	modified, err := r.patchServerState(ctx, server, prePark)

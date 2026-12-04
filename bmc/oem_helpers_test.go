@@ -126,3 +126,80 @@ var _ = Describe("upgradeVersion ETag handling", func() {
 		})
 	})
 })
+
+var _ = Describe("isSubMap", func() {
+	It("returns true when sub is an exact match", func() {
+		main := map[string]any{"a": "1", "b": "2"}
+		sub := map[string]any{"a": "1", "b": "2"}
+		Expect(isSubMap(main, sub)).To(BeTrue())
+	})
+
+	It("returns true when sub is a strict subset of main (extra keys in main ignored)", func() {
+		main := map[string]any{"a": "1", "b": "2", "c": "3"}
+		sub := map[string]any{"a": "1"}
+		Expect(isSubMap(main, sub)).To(BeTrue())
+	})
+
+	It("returns false when a sub key is missing from main", func() {
+		main := map[string]any{"a": "1"}
+		sub := map[string]any{"a": "1", "b": "2"}
+		Expect(isSubMap(main, sub)).To(BeFalse())
+	})
+
+	It("returns false when a value differs", func() {
+		main := map[string]any{"a": "1"}
+		sub := map[string]any{"a": "2"}
+		Expect(isSubMap(main, sub)).To(BeFalse())
+	})
+
+	It("recurses into nested maps and ignores extra keys", func() {
+		main := map[string]any{
+			"LDAP": map[string]any{
+				"ServiceEnabled": true,
+				"Authentication": map[string]any{"AuthenticationType": "UsernameAndPassword"},
+			},
+		}
+		sub := map[string]any{
+			"LDAP": map[string]any{
+				"ServiceEnabled": true,
+			},
+		}
+		Expect(isSubMap(main, sub)).To(BeTrue())
+	})
+
+	It("returns true when desired array is a prefix of the actual padded array (Lenovo XCC ServiceAddresses)", func() {
+		// Lenovo XCC pads ServiceAddresses to a fixed length with empty strings on GET
+		// but rejects empty strings on PATCH — so desired has 1 element, actual has 4.
+		main := map[string]any{
+			"LDAP": map[string]any{
+				"ServiceAddresses": []any{"ldap-qa.global.cloud.sap:636", "", "", ""},
+			},
+		}
+		sub := map[string]any{
+			"LDAP": map[string]any{
+				"ServiceAddresses": []any{"ldap-qa.global.cloud.sap:636"},
+			},
+		}
+		Expect(isSubMap(main, sub)).To(BeTrue())
+	})
+
+	It("returns false when desired array element differs from actual at same index", func() {
+		main := map[string]any{
+			"ServiceAddresses": []any{"ldap-other.example.com:636", "", "", ""},
+		}
+		sub := map[string]any{
+			"ServiceAddresses": []any{"ldap-qa.global.cloud.sap:636"},
+		}
+		Expect(isSubMap(main, sub)).To(BeFalse())
+	})
+
+	It("returns false when actual array is shorter than desired array", func() {
+		main := map[string]any{
+			"ServiceAddresses": []any{"ldap-qa.global.cloud.sap:636"},
+		}
+		sub := map[string]any{
+			"ServiceAddresses": []any{"ldap-qa.global.cloud.sap:636", "ldap2.example.com:636"},
+		}
+		Expect(isSubMap(main, sub)).To(BeFalse())
+	})
+})

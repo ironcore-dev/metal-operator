@@ -1400,6 +1400,7 @@ type certServiceActions struct {
 // and CertificateServiceReplaceCertificateParameters serialize CertificateCollection and
 // CertificateUri as bare strings, while the Redfish spec requires link objects
 // ({@odata.id: "..."}).  We bypass the gofish structs and POST raw payloads instead.
+// Targets are returned as-is; callers validate the specific target they need.
 func getCertServiceActions(certService *schemas.CertificateService) (*certServiceActions, error) {
 	resp, err := certService.GetClient().Get(certService.ODataID)
 	if err != nil {
@@ -1424,12 +1425,6 @@ func getCertServiceActions(certService *schemas.CertificateService) (*certServic
 	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
 		return nil, fmt.Errorf("decode CertificateService failed: %w", err)
 	}
-	if raw.Actions.GenerateCSR.Target == "" {
-		return nil, fmt.Errorf("GenerateCSR action not found in CertificateService")
-	}
-	if raw.Actions.ReplaceCertificate.Target == "" {
-		return nil, fmt.Errorf("ReplaceCertificate action not found in CertificateService")
-	}
 	return &certServiceActions{
 		generateCSRTarget: raw.Actions.GenerateCSR.Target,
 		replaceCertTarget: raw.Actions.ReplaceCertificate.Target,
@@ -1438,7 +1433,9 @@ func getCertServiceActions(certService *schemas.CertificateService) (*certServic
 }
 
 // findHTTPSCertURI returns the ODataID of the BMC HTTPS (web) certificate from
-// CertificateLocations, falling back to the first certificate if none is tagged as Web.
+// CertificateLocations. It matches the first certificate tagged with the Web usage type.
+// When no certificate carries the Web tag an error is returned to prevent accidentally
+// replacing a non-HTTPS certificate (e.g. LDAP client auth) that happens to be first.
 func findHTTPSCertURI(certLocations *schemas.CertificateLocations) (string, error) {
 	certs, err := certLocations.Certificates()
 	if err != nil {
@@ -1452,15 +1449,15 @@ func findHTTPSCertURI(certLocations *schemas.CertificateLocations) (string, erro
 			return c.ODataID, nil
 		}
 	}
-	// No cert explicitly tagged Web — fall back to first entry.
-	return certs[0].ODataID, nil
+	return "", fmt.Errorf("no Web-tagged certificate found in CertificateLocations (found %d certificate(s))", len(certs))
 }
 
 // GenerateCSR generates a Certificate Signing Request using the BMC's key pair.
 // The CertificateCollection parameter is serialized as a Redfish link object
 // ({@odata.id}) as required by the spec; gofish's built-in struct emits a bare string.
 func (r *RedfishBaseBMC) GenerateCSR(ctx context.Context, params CSRParameters) ([]byte, error) {
-	service := r.client.GetService()
+	opClient := r.client.WithContext(ctx)
+	service := opClient.GetService()
 	certService, err := service.CertificateService()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get certificate service: %w", err)
@@ -1473,16 +1470,21 @@ func (r *RedfishBaseBMC) GenerateCSR(ctx context.Context, params CSRParameters) 
 	if err != nil {
 		return nil, err
 	}
+	if actions.generateCSRTarget == "" {
+		return nil, fmt.Errorf("GenerateCSR action not found in CertificateService")
+	}
 
 	// Build the raw payload so CertificateCollection is a link object, not a bare string.
 	payload := map[string]any{
 		"CommonName":         params.CommonName,
-		"AlternativeNames":   params.AlternativeNames,
 		"Organization":       params.Organization,
 		"OrganizationalUnit": params.OrganizationalUnit,
 		"City":               params.City,
 		"State":              params.State,
 		"Country":            params.Country,
+	}
+	if len(params.AlternativeNames) > 0 {
+		payload["AlternativeNames"] = params.AlternativeNames
 	}
 	if params.KeyPairAlgorithm != "" {
 		payload["KeyPairAlgorithm"] = params.KeyPairAlgorithm
@@ -1517,7 +1519,8 @@ func (r *RedfishBaseBMC) GenerateCSR(ctx context.Context, params CSRParameters) 
 // CertificateUri is serialized as a Redfish link object as required by the spec.
 // If the BMC returns HTTP 202, the method waits for the asynchronous task to complete.
 func (r *RedfishBaseBMC) ReplaceCertificate(ctx context.Context, certificate, privateKey string) error {
-	service := r.client.GetService()
+	opClient := r.client.WithContext(ctx)
+	service := opClient.GetService()
 	certService, err := service.CertificateService()
 	if err != nil {
 		return fmt.Errorf("failed to get certificate service: %w", err)
@@ -1542,6 +1545,9 @@ func (r *RedfishBaseBMC) ReplaceCertificate(ctx context.Context, certificate, pr
 	actions, err := getCertServiceActions(certService)
 	if err != nil {
 		return err
+	}
+	if actions.replaceCertTarget == "" {
+		return fmt.Errorf("ReplaceCertificate action not found in CertificateService")
 	}
 
 	certString := certificate
@@ -1570,7 +1576,9 @@ func (r *RedfishBaseBMC) ReplaceCertificate(ctx context.Context, certificate, pr
 
 	// If the service accepted the request asynchronously, wait for the task to finish.
 	if taskInfo != nil {
-		if _, err := schemas.WaitForTaskMonitor(ctx, certService.GetClient(), 10*time.Second, taskInfo, nil); err != nil {
+		taskResp, err := schemas.WaitForTaskMonitor(ctx, certService.GetClient(), 10*time.Second, taskInfo, nil)
+		schemas.DeferredCleanupHTTPResponse(taskResp)
+		if err != nil {
 			return fmt.Errorf("certificate replacement task failed: %w", err)
 		}
 	}

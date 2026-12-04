@@ -1575,8 +1575,15 @@ func (r *RedfishBaseBMC) ReplaceCertificate(ctx context.Context, certificate, pr
 	}
 
 	// If the service accepted the request asynchronously, wait for the task to finish.
+	// Ensure the context has a deadline so a stalled task does not block indefinitely.
 	if taskInfo != nil {
-		taskResp, err := schemas.WaitForTaskMonitor(ctx, certService.GetClient(), 10*time.Second, taskInfo, nil)
+		taskCtx := ctx
+		if _, ok := ctx.Deadline(); !ok {
+			var cancel context.CancelFunc
+			taskCtx, cancel = context.WithTimeout(ctx, DefaultResourcePollingTimeout)
+			defer cancel()
+		}
+		taskResp, err := schemas.WaitForTaskMonitor(taskCtx, certService.GetClient(), 10*time.Second, taskInfo, nil)
 		schemas.DeferredCleanupHTTPResponse(taskResp)
 		if err != nil {
 			return fmt.Errorf("certificate replacement task failed: %w", err)

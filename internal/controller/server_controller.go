@@ -177,6 +177,7 @@ func (r *ServerReconciler) reconcile(ctx context.Context, server *metalv1alpha1.
 		return ctrl.Result{}, fmt.Errorf("failed to apply server BIOS boot order: %w", err)
 	}
 
+	preTransitionState := server.Status.State
 	_, err = r.ensureServerStateTransition(ctx, bmcClient, server)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to ensure server state transition: %w", err)
@@ -191,7 +192,10 @@ func (r *ServerReconciler) reconcile(ctx context.Context, server *metalv1alpha1.
 	// claimed before their first available-state pass), regardless of lifecycle state. Evaluated
 	// after state transition so resumeParkedServer's inventory update is visible in-memory.
 	// A failure here is non-fatal: log it and continue; the next resync will retry.
-	if server.Status.Manufacturer == "" || meta.IsStatusConditionFalse(server.Status.Conditions, ConditionInventoryAvailable) {
+	// Skip when the server was just unparked: resumeParkedServer already attempted the refresh,
+	// and repeating it here would double the latency on every InventoryAvailable=False reconcile.
+	inventoryAttemptedByTransition := preTransitionState == metalv1alpha1.ServerStateParked
+	if !inventoryAttemptedByTransition && (server.Status.Manufacturer == "" || meta.IsStatusConditionFalse(server.Status.Conditions, ConditionInventoryAvailable)) {
 		if err := r.updateServerStatusFromSystemInfo(ctx, bmcClient, server); err != nil {
 			log.Error(err, "Failed to update server status system info, will retry on next resync")
 		} else {

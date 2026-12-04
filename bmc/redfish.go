@@ -804,8 +804,12 @@ func (r *RedfishBaseBMC) GetStorages(ctx context.Context, systemURI string) ([]S
 		return nil, err
 	}
 	var systemStorage []*schemas.Storage
+	// Use a detached context so the reconciler's deadline doesn't cut short the
+	// storage-ready poll; iLO may report ResourceNotReadyRetry for several minutes after boot.
+	pollCtx, pollCancel := context.WithTimeout(context.WithoutCancel(ctx), r.options.ResourcePollingTimeout)
+	defer pollCancel()
 	err = wait.PollUntilContextTimeout(
-		ctx,
+		pollCtx,
 		r.options.ResourcePollingInterval,
 		r.options.ResourcePollingTimeout,
 		true,

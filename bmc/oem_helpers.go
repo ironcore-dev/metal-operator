@@ -201,6 +201,7 @@ func httpBasedGetBMCSettingAttribute(c schemas.Client, attributes map[string]str
 }
 
 // httpBasedUpdateBMCAttributes applies BMC attributes via HTTP POST/PATCH, returning URI+ETag per key.
+// Failed POSTs record the gofish error in ApplyResult.RedfishError for vendor-specific handling.
 func httpBasedUpdateBMCAttributes(c schemas.Client, attrs schemas.SettingsAttributes, applyTime schemas.SettingsApplyTime) (map[string]ApplyResult, error) {
 	if applyTime != schemas.ImmediateSettingsApplyTime {
 		return nil, fmt.Errorf("does not support scheduled apply time for BMC attributes")
@@ -238,6 +239,13 @@ func httpBasedUpdateBMCAttributes(c schemas.Client, attrs schemas.SettingsAttrib
 		case http.MethodPost:
 			resp, err := c.Post(url, valueMap)
 			if err != nil {
+				if gofishErr, ok := errors.AsType[*schemas.Error](err); ok {
+					results[attr] = ApplyResult{
+						URI:          url,
+						IsPost:       true,
+						RedfishError: gofishErr,
+					}
+				}
 				errs = append(errs, fmt.Errorf("failed to POST attribute %s to URL %s: %w", attr, url, err))
 				continue
 			}

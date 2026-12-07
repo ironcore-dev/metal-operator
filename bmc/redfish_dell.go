@@ -5,17 +5,21 @@ package bmc
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"math/big"
 	"net/http"
 	"path"
 	"strconv"
 	"strings"
 
 	"github.com/stmcginnis/gofish/schemas"
+	ctrl "sigs.k8s.io/controller-runtime"
 )
 
 // DellRedfishBMC is the Dell-specific implementation of the BMC interface.
@@ -421,7 +425,12 @@ func (r *DellRedfishBMC) SetBMCAttributesImmediately(ctx context.Context, bmcUUI
 		genericResults, err := httpBasedUpdateBMCAttributes(manager.GetClient(), genericAttrs, schemas.ImmediateSettingsApplyTime)
 		maps.Copy(results, genericResults)
 		if err != nil {
-			return results, err
+			// iDRAC rejects re-POSTing an installed cert (BIOS036); resolve it as success
+			// so the ValueHash is stored and later reconciles skip the POST.
+			remainingErr := r.handlePostErrors(ctx, manager.GetClient(), genericAttrs, results, err)
+			if remainingErr != nil {
+				return results, remainingErr
+			}
 		}
 	}
 
@@ -1032,4 +1041,235 @@ func (r *DellRedfishBMC) CreateEventSubscription(
 		payload.EventTypes = []schemas.EventType{schemas.MetricReportEventType}
 	}
 	return r.postEventSubscription(ev.SubscriptionsLink, ev.GetClient(), payload, destination, defaultIsDuplicate)
+}
+
+// handlePostErrors resolves BIOS036 ("PK certificate is already available") POST
+// failures as success when the desired cert is already installed. All other errors
+// in applyErr, including PATCH failures, are returned.
+//
+// The POST target is the certificate collection (DSP0266), so it is also the URL scanned.
+func (r *DellRedfishBMC) handlePostErrors(
+	ctx context.Context,
+	c schemas.Client,
+	attrs schemas.SettingsAttributes,
+	results map[string]ApplyResult,
+	applyErr error,
+) error {
+	log := ctrl.LoggerFrom(ctx)
+
+	resolvedAttrs := make(map[string]bool)
+
+	mismatchErrs := make(map[string]error)
+
+	for attr, result := range results {
+		if result.RedfishError == nil {
+			continue
+		}
+
+		parts := strings.Fields(attr)
+		if len(parts) != 2 || parts[0] != http.MethodPost {
+			continue
+		}
+
+		isBIOS036 := false
+		for _, ei := range result.RedfishError.ExtendedInfos {
+			if strings.Contains(ei.MessageID, "BIOS036") {
+				isBIOS036 = true
+				break
+			}
+		}
+		if !isBIOS036 {
+			continue
+		}
+
+		// Serials are only unique per issuer (RFC 5280 §4.1.2.2), so match on both.
+		desiredSerial, desiredIssuerCN, err := pemCertIdentity(attrs[attr])
+		if err != nil {
+			log.Error(err, "failed to parse desired cert PEM for BIOS036 check", "attr", attr)
+			continue
+		}
+		installedURI, found, checkedSerials, err := findInstalledCert(c, parts[1], desiredSerial, desiredIssuerCN)
+		if !found && err != nil {
+			log.Error(err, "failed to check installed certs for BIOS036 check", "attr", attr)
+			mismatchErrs[attr] = fmt.Errorf("BIOS036 cert POST: could not verify installed certs in %s; checked: %v: %w: %w",
+				parts[1], checkedSerials, err, result.RedfishError)
+			continue
+		}
+		if !found {
+			log.V(1).Info("BIOS036 cert POST: installed cert does not match desired",
+				"attr", attr, "desiredSerial", desiredSerial.Text(16),
+				"desiredIssuerCN", desiredIssuerCN, "installedSerials", checkedSerials)
+			mismatchErrs[attr] = fmt.Errorf("BIOS036 cert POST: desired serial %s (issuer CN=%s) not found in %s; checked: %v: %w",
+				desiredSerial.Text(16), desiredIssuerCN, parts[1], checkedSerials, result.RedfishError)
+			continue
+		}
+
+		log.V(1).Info("cert POST idempotent: already installed with matching serial and issuer",
+			"attr", attr, "serial", desiredSerial.Text(16), "issuerCN", desiredIssuerCN, "uri", installedURI)
+		results[attr] = ApplyResult{
+			URI:    installedURI,
+			IsPost: true,
+		}
+		resolvedAttrs[attr] = true
+	}
+
+	if len(resolvedAttrs) == 0 && len(mismatchErrs) == 0 {
+		return applyErr
+	}
+
+	// Prefix match on the httpBasedUpdateBMCAttributes error format; a substring
+	// match could drop an unrelated error that mentions the key.
+	errAttrKey := func(e error, candidates map[string]bool) string {
+		for attr := range candidates {
+			prefix := "failed to POST attribute " + attr + " to URL "
+			if strings.HasPrefix(e.Error(), prefix) {
+				return attr
+			}
+		}
+		return ""
+	}
+
+	type joinErr interface{ Unwrap() []error }
+	var remainingErrs []error
+	addErr := func(e error, attr string) {
+		if replacement, ok := mismatchErrs[attr]; ok {
+			remainingErrs = append(remainingErrs, replacement)
+			return
+		}
+		remainingErrs = append(remainingErrs, e)
+	}
+
+	mismatchKeys := make(map[string]bool, len(mismatchErrs))
+	for attr := range mismatchErrs {
+		mismatchKeys[attr] = true
+	}
+
+	if je, ok := applyErr.(joinErr); ok {
+		for _, e := range je.Unwrap() {
+			if matched := errAttrKey(e, resolvedAttrs); matched != "" {
+				continue
+			}
+			addErr(e, errAttrKey(e, mismatchKeys))
+		}
+	} else {
+		if matched := errAttrKey(applyErr, resolvedAttrs); matched != "" {
+			return nil
+		}
+		addErr(applyErr, errAttrKey(applyErr, mismatchKeys))
+	}
+
+	return errors.Join(remainingErrs...)
+}
+
+// pemCertIdentity returns the serial and issuer common name of the PEM certificate in a
+// POST body ({"CertificateType":"PEM","CertificateString":"..."}), given as a JSON string or map.
+func pemCertIdentity(value any) (serial *big.Int, issuerCN string, err error) {
+	var vStr string
+	switch v := value.(type) {
+	case string:
+		vStr = v
+	case map[string]any:
+		b, merr := json.Marshal(v)
+		if merr != nil {
+			return nil, "", fmt.Errorf("failed to marshal cert POST body: %w", merr)
+		}
+		vStr = string(b)
+	default:
+		return nil, "", fmt.Errorf("expected string or map value, got %T", value)
+	}
+	var body struct {
+		CertificateString string `json:"CertificateString"`
+	}
+	if err := json.Unmarshal([]byte(vStr), &body); err != nil {
+		return nil, "", fmt.Errorf("failed to unmarshal cert POST body: %w", err)
+	}
+	pemData := strings.ReplaceAll(body.CertificateString, `\n`, "\n")
+	block, _ := pem.Decode([]byte(pemData))
+	if block == nil {
+		return nil, "", fmt.Errorf("failed to decode PEM block")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to parse certificate: %w", err)
+	}
+	return cert.SerialNumber, cert.Issuer.CommonName, nil
+}
+
+// findInstalledCert returns the member of the certificate collection matching the desired
+// serial and issuer CN. If a member omits Issuer, the serial alone matches.
+// checkedSerials lists the serial of every member read, for diagnostics.
+//
+// Unreadable pages or members do not stop the scan. They are returned as err only if
+// no member matched, since the mismatch is then unconfirmed.
+func findInstalledCert(c schemas.Client, collectionURI string, desiredSerial *big.Int, desiredIssuerCN string) (uri string, found bool, checkedSerials []string, err error) {
+	var failures []error
+	visited := map[string]bool{}
+	for page := collectionURI; page != "" && !visited[page]; {
+		visited[page] = true
+		var collection struct {
+			Members []struct {
+				ODataID string `json:"@odata.id"`
+			} `json:"Members"`
+			NextLink string `json:"Members@odata.nextLink"`
+		}
+		if err := getJSON(c, page, &collection); err != nil {
+			failures = append(failures, fmt.Errorf("failed to GET cert collection %s: %w", page, err))
+			break
+		}
+		page = collection.NextLink
+
+		for _, member := range collection.Members {
+			serialHex, serial, issuerCN, err := readCertMember(c, member.ODataID)
+			if err != nil {
+				failures = append(failures, err)
+				continue
+			}
+			checkedSerials = append(checkedSerials, serialHex)
+			if desiredSerial.Cmp(serial) != 0 {
+				continue
+			}
+			// Serials are only unique per issuer (RFC 5280 §4.1.2.2).
+			if issuerCN != "" && issuerCN != desiredIssuerCN {
+				continue
+			}
+			return member.ODataID, true, checkedSerials, nil
+		}
+	}
+	return "", false, checkedSerials, errors.Join(failures...)
+}
+
+func readCertMember(c schemas.Client, memberURI string) (serialHex string, serial *big.Int, issuerCN string, err error) {
+	var cert struct {
+		SerialNumber string `json:"SerialNumber"`
+		Issuer       struct {
+			CommonName string `json:"CommonName"`
+		} `json:"Issuer"`
+	}
+	if err := getJSON(c, memberURI, &cert); err != nil {
+		return "", nil, "", fmt.Errorf("failed to GET cert %s: %w", memberURI, err)
+	}
+	if cert.SerialNumber == "" {
+		return "", nil, "", fmt.Errorf("failed to get SerialNumber from cert %s", memberURI)
+	}
+	// Some BMCs return colon-separated serials ("AA:BB:CC").
+	serialHex = strings.ReplaceAll(cert.SerialNumber, ":", "")
+	serial, ok := new(big.Int).SetString(serialHex, 16)
+	if !ok {
+		return "", nil, "", fmt.Errorf("failed to parse SerialNumber %q as hex from cert %s", cert.SerialNumber, memberURI)
+	}
+	return serialHex, serial, cert.Issuer.CommonName, nil
+}
+
+// getJSON decodes the response only if the whole body was read.
+func getJSON(c schemas.Client, uri string, v any) error {
+	resp, err := c.Get(uri)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("failed to read response: %w", err)
+	}
+	return json.Unmarshal(body, v)
 }

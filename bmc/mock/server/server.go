@@ -448,7 +448,7 @@ func (s *MockServer) redfishHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Service Unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	if storageError && strings.Contains(r.URL.Path, "/Storage") {
+	if storageError && strings.Contains(r.URL.Path, "Storage") {
 		http.Error(w, `{"error":{"code":"iLO.2.37.ResourceNotReadyRetry","message":"The resource is not ready."}}`, http.StatusBadRequest)
 		return
 	}
@@ -1844,9 +1844,9 @@ func (s *MockServer) SetUnavailable(unavailable bool) {
 }
 
 // SetStorageError toggles simulated storage-not-ready mode. When true, GET requests to
-// any path containing "/Storage" return HTTP 400 with an iLO ResourceNotReadyRetry body,
-// reproducing the failure seen on iLO 2.37 nodes where the Storage endpoint is not ready
-// after a reset.
+// any path containing "Storage" (including SimpleStorage) return HTTP 400 with an iLO
+// ResourceNotReadyRetry body, reproducing the failure seen on iLO 2.37 nodes where the
+// Storage endpoint is not ready after a reset.
 func (s *MockServer) SetStorageError(storageError bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

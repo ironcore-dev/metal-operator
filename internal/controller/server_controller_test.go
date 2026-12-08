@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"time"
 
 	metalv1alpha1 "github.com/ironcore-dev/metal-operator/api/v1alpha1"
 	. "github.com/onsi/ginkgo/v2"
@@ -771,7 +772,7 @@ var _ = Describe("Server Controller", func() {
 			Expect(k8sClient.Delete(ctx, server)).Should(Succeed())
 			Expect(k8sClient.Delete(ctx, bmcSecret)).To(Succeed())
 		})
-		It("should resume from Parked state even when the Storage endpoint returns an error", func(ctx SpecContext) {
+		It("should resume from Parked state even when the Storage endpoint returns an error", NodeTimeout(30*time.Second), func(ctx SpecContext) {
 			server, bmcSecret := createServerAndSecret(ctx)
 
 			By("Driving the Server to available state and parking it")

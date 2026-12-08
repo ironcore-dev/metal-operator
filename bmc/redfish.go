@@ -1583,7 +1583,7 @@ func (r *RedfishBaseBMC) ReplaceCertificate(ctx context.Context, certificate, pr
 			taskCtx, cancel = context.WithTimeout(ctx, DefaultResourcePollingTimeout)
 			defer cancel()
 		}
-		taskResp, err := schemas.WaitForTaskMonitor(taskCtx, certService.GetClient(), 10*time.Second, taskInfo, nil)
+		taskResp, err := schemas.WaitForTaskMonitor(taskCtx, opClient.WithContext(taskCtx).GetService().GetClient(), 10*time.Second, taskInfo, nil)
 		schemas.DeferredCleanupHTTPResponse(taskResp)
 		if err != nil {
 			return fmt.Errorf("certificate replacement task failed: %w", err)

@@ -104,7 +104,8 @@ func (r *FujitsuRedfishBMC) ReplaceCertificate(ctx context.Context, certificate,
 		})
 	}
 
-	service := r.client.GetService()
+	opClient := r.client.WithContext(ctx)
+	service := opClient.GetService()
 	managers, err := service.Managers()
 	if err != nil || len(managers) == 0 {
 		return fmt.Errorf("failed to get managers: %w", err)

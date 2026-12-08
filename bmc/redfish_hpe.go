@@ -199,8 +199,14 @@ func (r *HPERedfishBMC) GenerateCSR(ctx context.Context, params CSRParameters) (
 	if params.KeyPairAlgorithm != "" && !strings.EqualFold(params.KeyPairAlgorithm, "RSA") {
 		return nil, fmt.Errorf("hpe iLO supports only RSA key generation; requested %q", params.KeyPairAlgorithm)
 	}
+	// HPE controls key size via SecurityService/HttpsCert KeyType, not via the action payload.
+	// KeyBitLength cannot be honored on this implementation path.
+	if params.KeyBitLength != 0 {
+		return nil, fmt.Errorf("hpe iLO key size is controlled by SecurityService/HttpsCert KeyType; KeyBitLength cannot be set via GenerateCSR")
+	}
 
-	service := r.client.GetService()
+	opClient := r.client.WithContext(ctx)
+	service := opClient.GetService()
 	manager, err := service.Managers()
 	if err != nil || len(manager) == 0 {
 		return nil, fmt.Errorf("failed to get managers: %w", err)
@@ -300,7 +306,8 @@ func (r *HPERedfishBMC) ReplaceCertificate(ctx context.Context, certificate, pri
 			"use GenerateCSR to let the BMC generate its key, then import only the signed certificate")
 	}
 
-	service := r.client.GetService()
+	opClient := r.client.WithContext(ctx)
+	service := opClient.GetService()
 	managers, err := service.Managers()
 	if err != nil || len(managers) == 0 {
 		return fmt.Errorf("failed to get managers: %w", err)

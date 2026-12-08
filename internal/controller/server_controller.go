@@ -361,19 +361,23 @@ func (r *ServerReconciler) handleReservedState(ctx context.Context, bmcClient bm
 		}
 	}
 
+	// Set PXE boot-once as soon as the server is off, before the boot configuration
+	// is ready. This prevents the node from booting off its old disk if something
+	// powers it on before the reconciler gets a chance to set the boot override after
+	// the boot configuration becomes ready.
+	if server.Status.PowerState == metalv1alpha1.ServerOffPowerState {
+		if err := r.pxeBootServer(ctx, bmcClient, server); err != nil {
+			return false, fmt.Errorf("failed to set PXE boot override for server: %w", err)
+		}
+		log.V(1).Info("Set PXE boot override for powered-off server")
+	}
+
 	if ready, err := r.serverBootConfigurationIsReady(ctx, server); err != nil || !ready {
 		log.V(1).Info("Server boot configuration is not ready, retrying")
 		return true, err
 	}
 	log.V(1).Info("Server boot configuration is ready")
 
-	// TODO: handle working Reserved Server that was suddenly powered off but needs to boot from disk
-	if server.Status.PowerState == metalv1alpha1.ServerOffPowerState {
-		if err := r.pxeBootServer(ctx, bmcClient, server); err != nil {
-			return false, fmt.Errorf("failed to boot server: %w", err)
-		}
-		log.V(1).Info("Server is powered off, booting Server in PXE")
-	}
 	if err := r.ensureServerPowerState(ctx, bmcClient, server, claim.Spec.Power); err != nil {
 		return false, fmt.Errorf("failed to ensure server power state: %w", err)
 	}
@@ -813,9 +817,7 @@ func (r *ServerReconciler) serverBootConfigurationIsReady(ctx context.Context, s
 }
 
 func (r *ServerReconciler) pxeBootServer(ctx context.Context, bmcClient bmc.BMC, server *metalv1alpha1.Server) error {
-	log := ctrl.LoggerFrom(ctx)
-	if server == nil || server.Spec.BootConfigurationRef == nil {
-		log.V(1).Info("Server not ready for netboot")
+	if server == nil {
 		return nil
 	}
 
@@ -824,7 +826,7 @@ func (r *ServerReconciler) pxeBootServer(ctx context.Context, bmcClient bmc.BMC,
 	}
 
 	if err := bmcClient.SetBootOverride(ctx, server.Spec.SystemURI); err != nil {
-		return fmt.Errorf("failed to set PXE boot one for server: %w", err)
+		return fmt.Errorf("failed to set PXE boot once for server: %w", err)
 	}
 	return nil
 }

@@ -443,6 +443,8 @@ type ApplyResult struct {
 	ETag string
 	// IsPost is true when the value was applied via HTTP POST (ephemeral resource).
 	IsPost bool
+	// RedfishError is the BMC's structured error for a non-2xx POST.
+	RedfishError *schemas.Error
 }
 
 // GetBMCAttributeValuesRequest bundles the inputs for GetBMCAttributeValues.

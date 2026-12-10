@@ -172,12 +172,12 @@ var _ = Describe("isSubMap", func() {
 		// but rejects empty strings on PATCH — so desired has 1 element, actual has 4.
 		main := map[string]any{
 			"LDAP": map[string]any{
-				"ServiceAddresses": []any{"ldap-qa.global.cloud.sap:636", "", "", ""},
+				"ServiceAddresses": []any{"ldap.example.com:636", "", "", ""},
 			},
 		}
 		sub := map[string]any{
 			"LDAP": map[string]any{
-				"ServiceAddresses": []any{"ldap-qa.global.cloud.sap:636"},
+				"ServiceAddresses": []any{"ldap.example.com:636"},
 			},
 		}
 		Expect(isSubMap(main, sub)).To(BeTrue())
@@ -188,17 +188,28 @@ var _ = Describe("isSubMap", func() {
 			"ServiceAddresses": []any{"ldap-other.example.com:636", "", "", ""},
 		}
 		sub := map[string]any{
-			"ServiceAddresses": []any{"ldap-qa.global.cloud.sap:636"},
+			"ServiceAddresses": []any{"ldap.example.com:636"},
 		}
 		Expect(isSubMap(main, sub)).To(BeFalse())
 	})
 
 	It("returns false when actual array is shorter than desired array", func() {
 		main := map[string]any{
-			"ServiceAddresses": []any{"ldap-qa.global.cloud.sap:636"},
+			"ServiceAddresses": []any{"ldap.example.com:636"},
 		}
 		sub := map[string]any{
-			"ServiceAddresses": []any{"ldap-qa.global.cloud.sap:636", "ldap2.example.com:636"},
+			"ServiceAddresses": []any{"ldap.example.com:636", "ldap2.example.com:636"},
+		}
+		Expect(isSubMap(main, sub)).To(BeFalse())
+	})
+
+	It("returns false when actual array has non-empty extra entries beyond the desired prefix", func() {
+		// Extra non-empty entries must not be silently accepted as padding.
+		main := map[string]any{
+			"ServiceAddresses": []any{"ldap.example.com:636", "ldap2.example.com:636"},
+		}
+		sub := map[string]any{
+			"ServiceAddresses": []any{"ldap.example.com:636"},
 		}
 		Expect(isSubMap(main, sub)).To(BeFalse())
 	})

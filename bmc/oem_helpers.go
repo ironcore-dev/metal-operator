@@ -331,13 +331,18 @@ func isSubMap(main, sub map[string]any) bool {
 			// arrays with empty strings on GET but reject empty strings on PATCH,
 			// so an exact match is not achievable. We consider the desired slice
 			// satisfied if the actual slice contains all desired elements at the
-			// same indices.
+			// same indices and any extra elements in the actual slice are empty strings.
 			vMainSlice, ok := vMain.([]any)
 			if !ok || len(vMainSlice) < len(vSubTyped) {
 				return false
 			}
 			for i, elem := range vSubTyped {
 				if !reflect.DeepEqual(vMainSlice[i], elem) {
+					return false
+				}
+			}
+			for _, extra := range vMainSlice[len(vSubTyped):] {
+				if extra != "" {
 					return false
 				}
 			}

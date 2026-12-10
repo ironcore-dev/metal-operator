@@ -35,6 +35,12 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
 		return &apiv1alpha1.ConditionRequirementApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("ConsoleProtocol"):
 		return &apiv1alpha1.ConsoleProtocolApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("DPU"):
+		return &apiv1alpha1.DPUApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("DPUSpec"):
+		return &apiv1alpha1.DPUSpecApplyConfiguration{}
+	case v1alpha1.SchemeGroupVersion.WithKind("DPUStatus"):
+		return &apiv1alpha1.DPUStatusApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("Endpoint"):
 		return &apiv1alpha1.EndpointApplyConfiguration{}
 	case v1alpha1.SchemeGroupVersion.WithKind("EndpointSpec"):

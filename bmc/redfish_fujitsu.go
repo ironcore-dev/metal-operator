@@ -159,3 +159,15 @@ func nonEmptySlice(s string) []string {
 	}
 	return []string{s}
 }
+
+// EnrollCertificate is not supported on Fujitsu iRMC. The Fujitsu Redfish
+// schema (SecureBoot.v1_0_7) does not include SecureBootDatabases; key
+// enrollment must be performed via the iRMC UI or a vendor-specific mechanism.
+func (f *FujitsuRedfishBMC) EnrollCertificate(_ context.Context, _ string, _ string, _ string) error {
+	return ErrNotSupported
+}
+
+// EnrollHash is not supported on Fujitsu iRMC for the same reason.
+func (f *FujitsuRedfishBMC) EnrollHash(_ context.Context, _ string, _ string, _ string) error {
+	return ErrNotSupported
+}

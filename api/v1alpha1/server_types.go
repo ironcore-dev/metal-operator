@@ -243,6 +243,17 @@ type ServerStatus struct {
 	// +patchMergeKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty" patchStrategy:"merge" patchMergeKey:"type" protobuf:"bytes,1,rep,name=conditions"`
+
+	// SecureBoot holds the current UEFI Secure Boot state as reported by the BMC.
+	// Absent if the BMC does not expose the Redfish SecureBoot resource.
+	// +optional
+	SecureBoot *SecureBootStatus `json:"secureBoot,omitempty"`
+}
+
+// SecureBootStatus holds the Secure Boot state reported by the BMC.
+type SecureBootStatus struct {
+	// Enabled reflects the persisted SecureBootEnable flag on the BMC.
+	Enabled bool `json:"enabled"`
 }
 
 // Processor defines the details of a Processor.

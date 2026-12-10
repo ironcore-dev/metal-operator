@@ -284,6 +284,99 @@ var _ = Describe("BMC Controller", func() {
 		Expect(k8sClient.Delete(ctx, dnsRecord)).To(Succeed())
 	})
 
+	It("should create a DPU CR and no Server for a BMC with role=dpu", func(ctx SpecContext) {
+		By("Creating a BMCSecret")
+		bmcSecret := &metalv1alpha1.BMCSecret{
+			GenerateName: "test-",
+			Data: map[string][]byte{
+				metalv1alpha1.BMCSecretUsernameKeyName: []byte("foo"),
+				metalv1alpha1.BMCSecretPasswordKeyName: []byte("bar"),
+			},
+		}
+		Expect(k8sClient.Create(ctx, bmcSecret)).To(Succeed())
+
+		By("Creating a BMC with role=dpu label")
+		bmc := &metalv1alpha1.BMC{
+			GenerateName: "test-dpu-bmc-",
+			Labels: map[string]string{
+				metalv1alpha1.LabelRole:   metalv1alpha1.RoleDPU,
+				metalv1alpha1.LabelServer: "node001-bb001",
+			},
+			Spec: metalv1alpha1.BMCSpec{
+				Endpoint: &metalv1alpha1.InlineEndpoint{
+					IP:         metalv1alpha1.MustParseIP(MockServerIP),
+					MACAddress: "23:11:8A:33:CF:EA",
+				},
+				Protocol: metalv1alpha1.Protocol{
+					Name: metalv1alpha1.ProtocolRedfishLocal,
+					Port: MockServerPort,
+				},
+				BMCSecretRef: v1.LocalObjectReference{Name: bmcSecret.Name},
+			},
+		}
+		Expect(k8sClient.Create(ctx, bmc)).To(Succeed())
+
+		By("Ensuring that a DPU CR is created")
+		dpu := &metalv1alpha1.DPU{Name: bmc.Name}
+		Eventually(Object(dpu)).Should(SatisfyAll(
+			HaveField("Spec.BMCRef.Name", bmc.Name),
+			HaveField("Spec.ServerRef.Name", "node001-bb001"),
+			HaveField("Labels", HaveKeyWithValue(metalv1alpha1.LabelRole, metalv1alpha1.RoleDPU)),
+			HaveField("Status.Manufacturer", Not(BeEmpty())),
+			HaveField("Status.Model", Not(BeEmpty())),
+			HaveField("Status.SerialNumber", Not(BeEmpty())),
+		))
+
+		By("Ensuring that no Server CR is created")
+		server := &metalv1alpha1.Server{Name: bmcutils.GetServerNameFromBMCandIndex(0, bmc)}
+		Consistently(Get(server)).Should(Satisfy(apierrors.IsNotFound))
+
+		Expect(k8sClient.Delete(ctx, bmc)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, bmcSecret)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, dpu)).To(Succeed())
+	})
+
+	It("should not create a DPU or Server when role=dpu but server label is missing", func(ctx SpecContext) {
+		By("Creating a BMCSecret")
+		bmcSecret := &metalv1alpha1.BMCSecret{
+			GenerateName: "test-",
+			Data: map[string][]byte{
+				metalv1alpha1.BMCSecretUsernameKeyName: []byte("foo"),
+				metalv1alpha1.BMCSecretPasswordKeyName: []byte("bar"),
+			},
+		}
+		Expect(k8sClient.Create(ctx, bmcSecret)).To(Succeed())
+
+		By("Creating a BMC with role=dpu but no server label")
+		bmc := &metalv1alpha1.BMC{
+			GenerateName: "test-dpu-nolabel-",
+			Labels: map[string]string{
+				metalv1alpha1.LabelRole: metalv1alpha1.RoleDPU,
+			},
+			Spec: metalv1alpha1.BMCSpec{
+				Endpoint: &metalv1alpha1.InlineEndpoint{
+					IP:         metalv1alpha1.MustParseIP(MockServerIP),
+					MACAddress: "23:11:8A:33:CF:EA",
+				},
+				Protocol: metalv1alpha1.Protocol{
+					Name: metalv1alpha1.ProtocolRedfishLocal,
+					Port: MockServerPort,
+				},
+				BMCSecretRef: v1.LocalObjectReference{Name: bmcSecret.Name},
+			},
+		}
+		Expect(k8sClient.Create(ctx, bmc)).To(Succeed())
+
+		By("Ensuring neither DPU nor Server is created")
+		dpu := &metalv1alpha1.DPU{Name: bmc.Name}
+		server := &metalv1alpha1.Server{Name: bmcutils.GetServerNameFromBMCandIndex(0, bmc)}
+		Consistently(Get(dpu)).Should(Satisfy(apierrors.IsNotFound))
+		Consistently(Get(server)).Should(Satisfy(apierrors.IsNotFound))
+
+		Expect(k8sClient.Delete(ctx, bmc)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, bmcSecret)).To(Succeed())
+	})
+
 })
 
 var _ = Describe("BMC Validation", func() {

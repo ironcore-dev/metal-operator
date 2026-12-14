@@ -194,7 +194,7 @@ const hpeCSRPollInterval = 10 * time.Second
 // GenerateCSR uses the HPE OEM endpoint HpeHttpsCert.GenerateCSR instead of the standard
 // Redfish CertificateService.GenerateCSR, which is not supported on HPE iLO.
 // Only RSA keys are supported; non-RSA KeyPairAlgorithm values return an error.
-// AlternativeNames are passed as a comma-separated SubjectAltName field.
+// AlternativeNames are not supported by this endpoint and return an error when set.
 func (r *HPERedfishBMC) GenerateCSR(ctx context.Context, params CSRParameters) ([]byte, error) {
 	if params.KeyPairAlgorithm != "" && !strings.EqualFold(params.KeyPairAlgorithm, "RSA") {
 		return nil, fmt.Errorf("hpe iLO supports only RSA key generation; requested %q", params.KeyPairAlgorithm)
@@ -203,6 +203,10 @@ func (r *HPERedfishBMC) GenerateCSR(ctx context.Context, params CSRParameters) (
 	// KeyBitLength cannot be honored on this implementation path.
 	if params.KeyBitLength != 0 {
 		return nil, fmt.Errorf("hpe iLO key size is controlled by SecurityService/HttpsCert KeyType; KeyBitLength cannot be set via GenerateCSR")
+	}
+
+	if len(params.AlternativeNames) > 0 {
+		return nil, fmt.Errorf("hpe iLO HpeHttpsCert.GenerateCSR does not define a SubjectAltName parameter; AlternativeNames cannot be set")
 	}
 
 	opClient := r.client.WithContext(ctx)
@@ -225,9 +229,6 @@ func (r *HPERedfishBMC) GenerateCSR(ctx context.Context, params CSRParameters) (
 		"State":      params.State,
 		"City":       params.City,
 		"IncludeIP":  false,
-	}
-	if len(params.AlternativeNames) > 0 {
-		payload["SubjectAltName"] = strings.Join(params.AlternativeNames, ",")
 	}
 	// KeyBitLength is not a documented parameter for HpeHttpsCert.GenerateCSR on iLO 6;
 	// HPE controls the key type via SecurityService/HttpsCert KeyType, not via the action payload.

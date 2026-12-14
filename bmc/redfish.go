@@ -1440,6 +1440,8 @@ type httpsCollectionResult struct {
 
 // getHTTPSCertCollection navigates manager → NetworkProtocol → HTTPS → Certificates and
 // returns the collection URI and the URI of the first certificate in that collection.
+// The collection URI is read from the advertised HTTPS.Certificates link on the
+// NetworkProtocol resource rather than derived from certificate ODataIDs.
 // This path is preferred over CertificateLocations because CertificateLocations entries
 // do not always carry a CertificateUsageTypes tag that identifies the HTTPS certificate.
 func getHTTPSCertCollection(service *gofish.Service) (*httpsCollectionResult, error) {
@@ -1453,6 +1455,28 @@ func getHTTPSCertCollection(service *gofish.Service) (*httpsCollectionResult, er
 		return nil, fmt.Errorf("failed to get NetworkProtocol: %w", err)
 	}
 
+	// Read the NetworkProtocol resource as raw JSON to extract the
+	// advertised HTTPS.Certificates link, which gofish does not expose.
+	var npRaw struct {
+		HTTPS struct {
+			Certificates struct {
+				ODataID string `json:"@odata.id"`
+			} `json:"Certificates"`
+		} `json:"HTTPS"`
+	}
+	npResp, err := service.GetClient().Get(np.ODataID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to GET NetworkProtocol: %w", err)
+	}
+	defer func() { _ = npResp.Body.Close() }()
+	if err := json.NewDecoder(npResp.Body).Decode(&npRaw); err != nil {
+		return nil, fmt.Errorf("failed to decode NetworkProtocol: %w", err)
+	}
+	collectionURI := npRaw.HTTPS.Certificates.ODataID
+	if collectionURI == "" {
+		return nil, fmt.Errorf("HTTPS.Certificates link not present in NetworkProtocol")
+	}
+
 	certs, err := np.HTTPS.Certificates(service.GetClient())
 	if err != nil {
 		return nil, fmt.Errorf("failed to list HTTPS certificates: %w", err)
@@ -1461,16 +1485,9 @@ func getHTTPSCertCollection(service *gofish.Service) (*httpsCollectionResult, er
 		return nil, fmt.Errorf("no certificates found in HTTPS certificate collection")
 	}
 
-	// Derive the collection URI by stripping the last path segment from the first cert.
-	certURI := certs[0].ODataID
-	collectionURI := certURI[:strings.LastIndex(certURI, "/")]
-	if collectionURI == "" {
-		collectionURI = certURI
-	}
-
 	return &httpsCollectionResult{
 		collectionURI: collectionURI,
-		certURI:       certURI,
+		certURI:       certs[0].ODataID,
 	}, nil
 }
 
@@ -1555,15 +1572,13 @@ func (r *RedfishBaseBMC) GenerateCSR(ctx context.Context, params CSRParameters) 
 		payload["KeyBitLength"] = params.KeyBitLength
 	}
 
-	// Use the HTTPS certificate collection as the CertificateCollection target.
-	// The spec requires a CertificateCollection (not CertificateLocations) here.
+	// CertificateCollection must reference a CertificateCollection resource, not CertificateLocations.
+	// Use the advertised NetworkProtocol.HTTPS.Certificates link; fail if it cannot be found.
 	httpsRes, err := getHTTPSCertCollection(service)
-	if err == nil {
-		payload["CertificateCollection"] = map[string]string{"@odata.id": httpsRes.collectionURI}
-	} else if actions.certLocationsURI != "" {
-		// Fallback: CertificateLocations is not a CertificateCollection but some BMCs accept it.
-		payload["CertificateCollection"] = map[string]string{"@odata.id": actions.certLocationsURI}
+	if err != nil {
+		return nil, fmt.Errorf("failed to locate HTTPS certificate collection for GenerateCSR: %w", err)
 	}
+	payload["CertificateCollection"] = map[string]string{"@odata.id": httpsRes.collectionURI}
 
 	resp, err := certService.GetClient().PostWithHeaders(actions.generateCSRTarget, payload, nil)
 	if err != nil {
@@ -1678,11 +1693,17 @@ func (r *RedfishBaseBMC) GetCertificateInfo(ctx context.Context) (*CertificateIn
 	} else {
 		// Fall back to CertificateLocations with Web-tag matching.
 		certService, csErr := service.CertificateService()
-		if csErr != nil || certService == nil {
+		if csErr != nil {
+			return nil, fmt.Errorf("failed to get certificate service: %w", csErr)
+		}
+		if certService == nil {
 			return nil, ErrNotSupported
 		}
 		certLocations, clErr := certService.CertificateLocations()
-		if clErr != nil || certLocations == nil {
+		if clErr != nil {
+			return nil, fmt.Errorf("failed to get certificate locations: %w", clErr)
+		}
+		if certLocations == nil {
 			return nil, ErrNotSupported
 		}
 		httpsURI, err = findHTTPSCertURI(service, certLocations)

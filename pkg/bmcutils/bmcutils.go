@@ -37,22 +37,6 @@ const (
 	BMCConnectivityCheckOption BMCClientOptions = 1
 )
 
-// CreateBMCClientOption is a functional option for CreateBMCClient and GetBMCClientForServer.
-type CreateBMCClientOption func(*createBMCClientConfig)
-
-type createBMCClientConfig struct {
-	registryURL string
-}
-
-// WithRegistryURL configures the BMC client to POST dummy registration data to
-// the given base URL after SetBootOverride. Used with ProtocolRedfishWithRegistryPatch to
-// simulate probe boot registration without a real K8s Job.
-func WithRegistryURL(url string) CreateBMCClientOption {
-	return func(c *createBMCClientConfig) {
-		c.registryURL = url
-	}
-}
-
 func GetProtocolScheme(scheme metalv1alpha1.ProtocolScheme, defaultScheme metalv1alpha1.ProtocolScheme) metalv1alpha1.ProtocolScheme {
 	if scheme != "" {
 		return scheme
@@ -124,7 +108,7 @@ func GetBMCAddressForBMC(ctx context.Context, c client.Client, bmcObj *metalv1al
 
 const DefaultKubeNamespace = "default"
 
-func GetBMCClientForServer(ctx context.Context, c client.Client, server *metalv1alpha1.Server, defaultProtocol metalv1alpha1.ProtocolScheme, skipCertValidation bool, options bmc.Options, dialer bmc.Dialer, opts ...CreateBMCClientOption) (bmc.BMC, error) {
+func GetBMCClientForServer(ctx context.Context, c client.Client, server *metalv1alpha1.Server, defaultProtocol metalv1alpha1.ProtocolScheme, skipCertValidation bool, options bmc.Options, dialer bmc.Dialer) (bmc.BMC, error) {
 	if server.Spec.BMCRef != nil {
 		b := &metalv1alpha1.BMC{}
 		bmcName := server.Spec.BMCRef.Name
@@ -132,11 +116,7 @@ func GetBMCClientForServer(ctx context.Context, c client.Client, server *metalv1
 			return nil, err
 		}
 
-		anyOpts := make([]any, len(opts))
-		for i, o := range opts {
-			anyOpts[i] = o
-		}
-		return GetBMCClientFromBMC(ctx, c, b, defaultProtocol, skipCertValidation, options, dialer, anyOpts...)
+		return GetBMCClientFromBMC(ctx, c, b, defaultProtocol, skipCertValidation, options, dialer)
 	}
 
 	if server.Spec.BMC != nil {
@@ -158,25 +138,15 @@ func GetBMCClientForServer(ctx context.Context, c client.Client, server *metalv1
 			options,
 			skipCertValidation,
 			dialer,
-			opts...,
 		)
 	}
 
 	return nil, fmt.Errorf("server %s has neither a BMCRef nor a BMC configured", server.Name)
 }
 
-func GetBMCClientFromBMC(ctx context.Context, c client.Client, bmcObj *metalv1alpha1.BMC, defaultProtocol metalv1alpha1.ProtocolScheme, skipCertValidation bool, options bmc.Options, dialer bmc.Dialer, opts ...any) (bmc.BMC, error) {
+func GetBMCClientFromBMC(ctx context.Context, c client.Client, bmcObj *metalv1alpha1.BMC, defaultProtocol metalv1alpha1.ProtocolScheme, skipCertValidation bool, options bmc.Options, dialer bmc.Dialer, opts ...BMCClientOptions) (bmc.BMC, error) {
 	var address string
-	var bmcClientOpts []BMCClientOptions
-	var createOpts []CreateBMCClientOption
-	for _, o := range opts {
-		switch v := o.(type) {
-		case BMCClientOptions:
-			bmcClientOpts = append(bmcClientOpts, v)
-		case CreateBMCClientOption:
-			createOpts = append(createOpts, v)
-		}
-	}
+	bmcClientOpts := opts
 
 	if !slices.Contains(bmcClientOpts, BMCConnectivityCheckOption) {
 		if bmcObj.Status.State != metalv1alpha1.BMCStateEnabled && bmcObj.Status.State != "" {
@@ -202,7 +172,7 @@ func GetBMCClientFromBMC(ctx context.Context, c client.Client, bmcObj *metalv1al
 	}
 
 	protocolScheme := GetProtocolScheme(bmcObj.Spec.Protocol.Scheme, defaultProtocol)
-	bmcClient, err := CreateBMCClient(ctx, c, protocolScheme, bmcObj.Spec.Protocol.Name, address, bmcObj.Spec.Protocol.Port, bmcSecret, options, skipCertValidation, dialer, createOpts...)
+	bmcClient, err := CreateBMCClient(ctx, c, protocolScheme, bmcObj.Spec.Protocol.Name, address, bmcObj.Spec.Protocol.Port, bmcSecret, options, skipCertValidation, dialer)
 	return bmcClient, err
 }
 
@@ -217,7 +187,6 @@ func CreateBMCClient(
 	bmcOptions bmc.Options,
 	skipCertValidation bool,
 	dialer bmc.Dialer,
-	opts ...CreateBMCClientOption,
 ) (bmc.BMC, error) {
 	bmcOptions.Endpoint = fmt.Sprintf("%s://%s", protocolScheme, net.JoinHostPort(address, fmt.Sprintf("%d", port)))
 	var err error
@@ -227,7 +196,7 @@ func CreateBMCClient(
 	}
 	bmcOptions.InsecureTLS = skipCertValidation
 
-	return CreateBMCClientFromOptions(ctx, bmcProtocol, bmcOptions, dialer, opts...)
+	return CreateBMCClientFromOptions(ctx, bmcProtocol, bmcOptions, dialer)
 }
 
 // CreateBMCClientFromOptions creates a BMC client from fully-populated options.
@@ -240,9 +209,8 @@ func CreateBMCClientFromOptions(
 	bmcProtocol metalv1alpha1.ProtocolName,
 	bmcOptions bmc.Options,
 	dialer bmc.Dialer,
-	opts ...CreateBMCClientOption,
 ) (bmc.BMC, error) {
-	return doCreateBMCClient(ctx, bmcProtocol, bmcOptions, dialer, opts...)
+	return doCreateBMCClient(ctx, bmcProtocol, bmcOptions, dialer)
 }
 
 func doCreateBMCClient(
@@ -250,7 +218,6 @@ func doCreateBMCClient(
 	bmcProtocol metalv1alpha1.ProtocolName,
 	bmcOptions bmc.Options,
 	dialer bmc.Dialer,
-	opts ...CreateBMCClientOption,
 ) (bmc.BMC, error) {
 	if dialer == nil {
 		dialer = bmc.DirectDialer{}

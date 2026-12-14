@@ -127,6 +127,243 @@ var _ = Describe("upgradeVersion ETag handling", func() {
 	})
 })
 
+func connectOEMHelperTestClient(server *httptest.Server) *gofish.APIClient {
+	client, err := gofish.ConnectContext(context.Background(), gofish.ClientConfig{
+		Endpoint:   server.URL,
+		Username:   "admin",
+		Password:   "admin",
+		BasicAuth:  true,
+		HTTPClient: server.Client(),
+	})
+	Expect(err).NotTo(HaveOccurred())
+	DeferCleanup(client.Logout)
+	return client
+}
+
+var _ = Describe("httpBasedUpdateBMCAttributes POST", func() {
+	It("fetches the ETag for a POST-created resource from its Location", func() {
+		mux := http.NewServeMux()
+		var postMethod, resourceMethod string
+		mux.HandleFunc("/redfish/v1/Actions/Import", func(w http.ResponseWriter, r *http.Request) {
+			postMethod = r.Method
+			w.Header().Set("Location", "/redfish/v1/Resources/1")
+			w.WriteHeader(http.StatusCreated)
+		})
+		mux.HandleFunc("/redfish/v1/Resources/1", func(w http.ResponseWriter, r *http.Request) {
+			resourceMethod = r.Method
+			w.Header().Set("ETag", `W/"resource-1"`)
+			w.WriteHeader(http.StatusOK)
+		})
+		mux.HandleFunc("/redfish/v1/", func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"@odata.id": "/redfish/v1/",
+				"Id":        "ServiceRoot",
+			})
+		})
+		server := httptest.NewServer(mux)
+		DeferCleanup(server.Close)
+
+		results, err := httpBasedUpdateBMCAttributes(
+			connectOEMHelperTestClient(server),
+			schemas.SettingsAttributes{
+				"POST /redfish/v1/Actions/Import": `{"Name":"server"}`,
+			},
+			schemas.ImmediateSettingsApplyTime,
+		)
+
+		Expect(err).NotTo(HaveOccurred())
+		Expect(postMethod).To(Equal(http.MethodPost))
+		Expect(resourceMethod).To(Equal(http.MethodGet))
+		Expect(results).To(HaveKeyWithValue("POST /redfish/v1/Actions/Import", ApplyResult{
+			URI:    "/redfish/v1/Resources/1",
+			ETag:   `W/"resource-1"`,
+			IsPost: true,
+		}))
+	})
+})
+
+var _ = Describe("MULTISTEP settings", func() {
+	const (
+		targetURI = "/redfish/v1/Managers/1/Profiles/fixed"
+		createURI = "/redfish/v1/Oem/Profiles/Create"
+		key       = MultiStepMethod + " profile-42"
+		payload   = `{
+			"verify": {"method": "GET", "uri": "` + targetURI + `", "expected": {"Settings": {"Name": "desired", "Enabled": true}}},
+			"steps": [
+				{"when": "NotFound", "method": "POST", "uri": "` + createURI + `", "body": {"Id": "42", "Settings": {"Name": "desired", "Enabled": true}}},
+				{"when": "Different", "method": "PATCH", "uri": "` + targetURI + `", "body": {"Settings": {"Name": "desired", "Enabled": true}}}
+			]
+		}`
+	)
+	var (
+		client       schemas.Client
+		current      map[string]any
+		requests     []string
+		getStatus    int
+		writeStatus  int
+		ignoreWrite  bool
+		errorPayload bool
+		etag         string
+	)
+
+	BeforeEach(func() {
+		current = map[string]any{"Id": "42", "Settings": map[string]any{"Name": "old"}, "Unmanaged": "keep"}
+		requests = nil
+		getStatus, writeStatus = http.StatusOK, http.StatusNoContent
+		ignoreWrite, errorPayload = false, false
+		etag = `W/"before"`
+		mux := http.NewServeMux()
+		write := func(w http.ResponseWriter, r *http.Request) {
+			requests = append(requests, r.Method+" "+r.URL.Path)
+			var body map[string]any
+			Expect(json.NewDecoder(r.Body).Decode(&body)).To(Succeed())
+			if r.Method == http.MethodPatch {
+				Expect(r.Header.Get("If-Match")).To(Equal(`W/"before"`))
+				Expect(body).NotTo(HaveKey("Id"))
+			} else {
+				Expect(body).To(HaveKeyWithValue("Id", "42"))
+			}
+			if !ignoreWrite && writeStatus < 300 && !errorPayload {
+				if current == nil {
+					current = map[string]any{"Id": body["Id"]}
+				}
+				current["Settings"] = body["Settings"]
+				etag = `W/"after"`
+			}
+			if errorPayload {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"error":{"code":"Base.PropertyUnknown","message":"Unknown property"}}`))
+			} else if writeStatus >= 300 {
+				w.WriteHeader(writeStatus)
+				_, _ = w.Write([]byte(`{"error":{"code":"Base.PreconditionFailed","message":"Write rejected"}}`))
+			} else {
+				w.Header().Set("Location", "/redfish/v1/TaskService/Tasks/not-the-result")
+				w.WriteHeader(writeStatus)
+			}
+		}
+		mux.HandleFunc(createURI, write)
+		mux.HandleFunc(targetURI, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet {
+				write(w, r)
+				return
+			}
+			requests = append(requests, r.Method+" "+r.URL.Path)
+			if current == nil || getStatus != http.StatusOK {
+				status := getStatus
+				if current == nil {
+					status = http.StatusNotFound
+				}
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(`{"error":{"code":"Base.ReadFailed","message":"Read failed"}}`))
+				return
+			}
+			w.Header().Set("ETag", etag)
+			_ = json.NewEncoder(w).Encode(current)
+		})
+		mux.HandleFunc("/redfish/v1/", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"@odata.id":"/redfish/v1/","Id":"ServiceRoot"}`))
+		})
+		server := httptest.NewServer(mux)
+		DeferCleanup(server.Close)
+		client = connectOEMHelperTestClient(server)
+	})
+
+	apply := func() (map[string]ApplyResult, error) {
+		return httpBasedUpdateBMCAttributes(client, schemas.SettingsAttributes{key: payload}, schemas.ImmediateSettingsApplyTime)
+	}
+
+	It("runs the NotFound POST step when the verify target is missing, verifies it, then becomes a no-op", func() {
+		current = nil
+		writeStatus = http.StatusCreated
+		values, err := httpBasedGetBMCSettingAttribute(client, map[string]string{key: payload})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(values).To(HaveKeyWithValue(key, ""))
+		requests = nil
+		results, err := apply()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(requests).To(Equal([]string{"GET " + targetURI, "POST " + createURI, "GET " + targetURI}))
+		Expect(results).To(HaveKeyWithValue(key, ApplyResult{URI: targetURI, ETag: `W/"after"`, IsMultiStep: true}))
+
+		requests = nil
+		_, err = apply()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(requests).To(Equal([]string{"GET " + targetURI}))
+		values, err = httpBasedGetBMCSettingAttribute(client, map[string]string{key: payload})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(values).To(HaveKeyWithValue(key, payload))
+	})
+
+	It("runs the Different PATCH step with If-Match on drift, retaining unmanaged fields", func() {
+		values, err := httpBasedGetBMCSettingAttribute(client, map[string]string{key: payload})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(values[key]).NotTo(Equal(payload))
+		requests = nil
+		results, err := apply()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(requests).To(Equal([]string{"GET " + targetURI, "PATCH " + targetURI, "GET " + targetURI}))
+		Expect(current).To(HaveKeyWithValue("Unmanaged", "keep"))
+		Expect(results).To(HaveKeyWithValue(key, ApplyResult{URI: targetURI, ETag: `W/"after"`, IsMultiStep: true}))
+
+		requests = nil
+		_, err = apply()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(requests).To(Equal([]string{"GET " + targetURI}))
+	})
+
+	DescribeTable("does not write after a GET failure",
+		func(status int) {
+			getStatus = status
+			_, err := apply()
+			Expect(err).To(HaveOccurred())
+			Expect(requests).To(Equal([]string{"GET " + targetURI}))
+		},
+		Entry("unauthorized", http.StatusUnauthorized),
+		Entry("server error", http.StatusInternalServerError),
+	)
+
+	It("surfaces a rejected PATCH without falling back to POST or DELETE", func() {
+		writeStatus = http.StatusPreconditionFailed
+		results, err := apply()
+		Expect(err).To(HaveOccurred())
+		Expect(results).NotTo(HaveKey(key))
+		Expect(requests).To(Equal([]string{"GET " + targetURI, "PATCH " + targetURI}))
+	})
+
+	It("rejects a successful HTTP response when the resulting resource still differs", func() {
+		ignoreWrite = true
+		results, err := apply()
+		Expect(err).To(MatchError(ContainSubstring("does not match verify.expected")))
+		Expect(results).NotTo(HaveKey(key))
+	})
+
+	It("surfaces a Redfish error payload even with HTTP 200", func() {
+		errorPayload = true
+		results, err := apply()
+		Expect(err).To(MatchError(ContainSubstring("error payload")))
+		Expect(results).NotTo(HaveKey(key))
+	})
+
+	DescribeTable("rejects invalid configuration before requesting the target",
+		func(name, value string) {
+			_, err := httpBasedGetBMCSettingAttribute(client, map[string]string{MultiStepMethod + " " + name: value})
+			Expect(err).To(HaveOccurred())
+			Expect(requests).To(BeEmpty())
+		},
+		Entry("URI used as name", targetURI, payload),
+		Entry("unknown option", "profile", `{"verify":{"method":"GET","uri":"/a","expected":{"x":1}},"steps":[],"typo":true}`),
+		Entry("non-GET verify", "profile", `{"verify":{"method":"POST","uri":"/a","expected":{"x":1}},"steps":[{"when":"NotFound","method":"POST","uri":"/c","body":{"x":1}},{"when":"Different","method":"PATCH","uri":"/a","body":{"x":1}}]}`),
+		Entry("empty expected", "profile", `{"verify":{"method":"GET","uri":"/a","expected":{}},"steps":[{"when":"NotFound","method":"POST","uri":"/c","body":{"x":1}},{"when":"Different","method":"PATCH","uri":"/a","body":{"x":1}}]}`),
+		Entry("missing PATCH step", "profile", `{"verify":{"method":"GET","uri":"/a","expected":{"x":1}},"steps":[{"when":"NotFound","method":"POST","uri":"/c","body":{"x":1}}]}`),
+		Entry("duplicate condition", "profile", `{"verify":{"method":"GET","uri":"/a","expected":{"x":1}},"steps":[{"when":"NotFound","method":"POST","uri":"/c","body":{"x":1}},{"when":"NotFound","method":"POST","uri":"/c","body":{"x":1}}]}`),
+		Entry("unsupported method", "profile", `{"verify":{"method":"GET","uri":"/a","expected":{"x":1}},"steps":[{"when":"NotFound","method":"DELETE","uri":"/c","body":{"x":1}},{"when":"Different","method":"PATCH","uri":"/a","body":{"x":1}}]}`),
+		Entry("PATCH to another URI", "profile", `{"verify":{"method":"GET","uri":"/a","expected":{"x":1}},"steps":[{"when":"NotFound","method":"POST","uri":"/c","body":{"x":1}},{"when":"Different","method":"PATCH","uri":"/b","body":{"x":1}}]}`),
+		Entry("external POST URI", "profile", `{"verify":{"method":"GET","uri":"/a","expected":{"x":1}},"steps":[{"when":"NotFound","method":"POST","uri":"https://other.example/c","body":{"x":1}},{"when":"Different","method":"PATCH","uri":"/a","body":{"x":1}}]}`),
+		Entry("query in verify URI", "profile", `{"verify":{"method":"GET","uri":"/a?id=1","expected":{"x":1}},"steps":[{"when":"NotFound","method":"POST","uri":"/c","body":{"x":1}},{"when":"Different","method":"PATCH","uri":"/a?id=1","body":{"x":1}}]}`),
+		Entry("empty body", "profile", `{"verify":{"method":"GET","uri":"/a","expected":{"x":1}},"steps":[{"when":"NotFound","method":"POST","uri":"/c","body":{}},{"when":"Different","method":"PATCH","uri":"/a","body":{"x":1}}]}`),
+		Entry("multiple objects", "profile", payload+` {}`),
+	)
+})
+
 var _ = Describe("isSubMap", func() {
 	It("returns true when sub is an exact match", func() {
 		main := map[string]any{"a": "1", "b": "2"}

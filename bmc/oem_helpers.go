@@ -4,13 +4,16 @@
 package bmc
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	neturl "net/url"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -138,7 +141,7 @@ func getUpgradeTask(ctx context.Context, base *RedfishBaseBMC, taskURI string, p
 }
 
 // httpBasedGetBMCSettingAttribute retrieves BMC settings via HTTP GET.
-// Shared by HPE and Lenovo which use "GET <URI>" format attributes.
+// Shared by HPE and Lenovo which use "<HTTP METHOD> <URI>" format attributes.
 func httpBasedGetBMCSettingAttribute(c schemas.Client, attributes map[string]string) (schemas.SettingsAttributes, error) {
 	if c == nil {
 		return nil, fmt.Errorf("failed to get client from gofish service")
@@ -149,6 +152,25 @@ func httpBasedGetBMCSettingAttribute(c schemas.Client, attributes map[string]str
 		parts := strings.Fields(key)
 		if len(parts) != 2 {
 			errs = append(errs, fmt.Errorf("invalid attribute format: %s\n expected '<HTTP METHOD> <URI>'", key))
+			continue
+		}
+		if parts[0] == MultiStepMethod {
+			setting, err := ParseMultiStepSetting(parts[1], []byte(data))
+			if err != nil {
+				errs = append(errs, fmt.Errorf("invalid %s attribute %s: %w", MultiStepMethod, key, err))
+				continue
+			}
+			currentBody, _, exists, err := getResourceTarget(c, setting.Verify.URI)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("failed to GET %s verify target %s: %w", MultiStepMethod, setting.Verify.URI, err))
+				continue
+			}
+			if exists && isSubMap(currentBody, setting.Verify.Expected) {
+				result[key] = data
+			} else {
+				// Return a readable mismatch, not the configuration envelope.
+				result[key] = ""
+			}
 			continue
 		}
 		resp, err := c.Get(parts[1])
@@ -236,6 +258,19 @@ func httpBasedUpdateBMCAttributes(c schemas.Client, attrs schemas.SettingsAttrib
 			continue
 		}
 		switch parts[0] {
+		case MultiStepMethod:
+			setting, err := ParseMultiStepSetting(url, jsonBytes)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("invalid %s attribute %s: %w", MultiStepMethod, attr, err))
+				continue
+			}
+			result, err := applyMultiStepSetting(c, setting)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("failed to apply %s attribute %s: %w", MultiStepMethod, attr, err))
+				continue
+			}
+			results[attr] = result
+
 		case http.MethodPost:
 			resp, err := c.Post(url, valueMap)
 			if err != nil {
@@ -258,9 +293,23 @@ func httpBasedUpdateBMCAttributes(c schemas.Client, attrs schemas.SettingsAttrib
 			if resourceURI == "" {
 				resourceURI = url
 			}
+			appliedETag := resp.Header.Get("ETag")
+
+			// Lenovo XCC POST returns Location but no ETag - GET to retrieve it
+			// (similar to HPE PATCH behavior in lines 286-297)
+			if appliedETag == "" && resourceURI != url {
+				if getResp, err := c.Get(resourceURI); err == nil {
+					_, _ = io.Copy(io.Discard, getResp.Body)
+					_ = getResp.Body.Close()
+					if getETag := getResp.Header.Get("ETag"); getETag != "" {
+						appliedETag = getETag
+					}
+				}
+			}
+
 			results[attr] = ApplyResult{
 				URI:    resourceURI,
-				ETag:   resp.Header.Get("ETag"),
+				ETag:   appliedETag,
 				IsPost: true,
 			}
 
@@ -310,6 +359,204 @@ func httpBasedUpdateBMCAttributes(c schemas.Client, attrs schemas.SettingsAttrib
 		}
 	}
 	return results, errors.Join(errs...)
+}
+
+// MultiStepMethod is the settings key prefix for MULTISTEP definitions: "MULTISTEP <name>".
+const MultiStepMethod = "MULTISTEP"
+
+// Supported MULTISTEP step conditions.
+const (
+	MultiStepWhenNotFound  = "NotFound"
+	MultiStepWhenDifferent = "Different"
+)
+
+var multiStepNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
+
+// MultiStepSetting describes how a readable resource is verified, created, and updated
+// using standard Redfish requests. Only the fixed workflow GET → POST (NotFound) or
+// PATCH (Different) → GET is supported.
+type MultiStepSetting struct {
+	Verify MultiStepVerify `json:"verify"`
+	Steps  []MultiStepStep `json:"steps"`
+}
+
+// MultiStepVerify reads the target resource and compares it with the expected fields.
+type MultiStepVerify struct {
+	Method   string         `json:"method"`
+	URI      string         `json:"uri"`
+	Expected map[string]any `json:"expected"`
+}
+
+// MultiStepStep is a write request executed when its condition matches.
+type MultiStepStep struct {
+	When   string         `json:"when"`
+	Method string         `json:"method"`
+	URI    string         `json:"uri"`
+	Body   map[string]any `json:"body"`
+}
+
+// ParseMultiStepSetting validates a MULTISTEP definition before any BMC request.
+func ParseMultiStepSetting(name string, data []byte) (MultiStepSetting, error) {
+	var setting MultiStepSetting
+	if !multiStepNamePattern.MatchString(name) {
+		return setting, fmt.Errorf("%s name %q must be 1-63 characters of letters, digits, '.', '_' or '-'", MultiStepMethod, name)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&setting); err != nil {
+		return setting, fmt.Errorf("invalid %s JSON: %w", MultiStepMethod, err)
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return setting, fmt.Errorf("%s value must contain exactly one JSON object", MultiStepMethod)
+	}
+	if setting.Verify.Method != http.MethodGet {
+		return setting, fmt.Errorf("verify.method must be %s", http.MethodGet)
+	}
+	if !isResourcePath(setting.Verify.URI) {
+		return setting, fmt.Errorf("verify.uri must be an absolute resource path without host, query, or fragment")
+	}
+	if len(setting.Verify.Expected) == 0 {
+		return setting, fmt.Errorf("verify.expected must be a non-empty object")
+	}
+	if len(setting.Steps) != 2 {
+		return setting, fmt.Errorf("steps must contain exactly one %s POST and one %s PATCH step",
+			MultiStepWhenNotFound, MultiStepWhenDifferent)
+	}
+	seen := map[string]bool{}
+	for i, step := range setting.Steps {
+		switch {
+		case step.When == MultiStepWhenNotFound && step.Method == http.MethodPost:
+		case step.When == MultiStepWhenDifferent && step.Method == http.MethodPatch:
+			if step.URI != setting.Verify.URI {
+				return setting, fmt.Errorf("steps[%d]: %s PATCH uri must equal verify.uri", i, MultiStepWhenDifferent)
+			}
+		default:
+			return setting, fmt.Errorf("steps[%d]: unsupported combination when=%q method=%q; supported are %s/POST and %s/PATCH",
+				i, step.When, step.Method, MultiStepWhenNotFound, MultiStepWhenDifferent)
+		}
+		if seen[step.When] {
+			return setting, fmt.Errorf("steps[%d]: duplicate condition %q", i, step.When)
+		}
+		seen[step.When] = true
+		if !isResourcePath(step.URI) {
+			return setting, fmt.Errorf("steps[%d]: uri must be an absolute resource path without host, query, or fragment", i)
+		}
+		if len(step.Body) == 0 {
+			return setting, fmt.Errorf("steps[%d]: body must be a non-empty object", i)
+		}
+	}
+	return setting, nil
+}
+
+func (s MultiStepSetting) step(when string) MultiStepStep {
+	for _, step := range s.Steps {
+		if step.When == when {
+			return step
+		}
+	}
+	return MultiStepStep{}
+}
+
+func isResourcePath(uri string) bool {
+	parsed, err := neturl.ParseRequestURI(uri)
+	return err == nil && strings.HasPrefix(uri, "/") && !strings.HasPrefix(uri, "//") &&
+		!strings.ContainsAny(uri, "?#") && !parsed.IsAbs() && parsed.Host == "" && parsed.Path != "/"
+}
+
+func applyMultiStepSetting(c schemas.Client, setting MultiStepSetting) (ApplyResult, error) {
+	targetURI := setting.Verify.URI
+	current, etag, exists, err := getResourceTarget(c, targetURI)
+	if err != nil {
+		return ApplyResult{}, fmt.Errorf("failed to read verify target: %w", err)
+	}
+	if exists && isSubMap(current, setting.Verify.Expected) {
+		return ApplyResult{URI: targetURI, ETag: etag, IsMultiStep: true}, nil
+	}
+
+	var response *http.Response
+	if exists {
+		patch := setting.step(MultiStepWhenDifferent)
+		var headers map[string]string
+		if etag != "" {
+			headers = map[string]string{"If-Match": etag}
+		}
+		response, err = c.PatchWithHeaders(patch.URI, patch.Body, headers)
+	} else {
+		post := setting.step(MultiStepWhenNotFound)
+		response, err = c.Post(post.URI, post.Body)
+	}
+	if err != nil {
+		return ApplyResult{}, fmt.Errorf("BMC write failed: %w", err)
+	}
+	if err := checkSynchronousWriteResponse(response); err != nil {
+		return ApplyResult{}, err
+	}
+
+	current, etag, exists, err = getResourceTarget(c, targetURI)
+	if err != nil {
+		return ApplyResult{}, fmt.Errorf("failed to verify target: %w", err)
+	}
+	if !exists || !isSubMap(current, setting.Verify.Expected) {
+		return ApplyResult{}, fmt.Errorf("verify target does not match verify.expected after write")
+	}
+	return ApplyResult{URI: targetURI, ETag: etag, IsMultiStep: true}, nil
+}
+
+// checkSynchronousWriteResponse accepts only synchronous success codes without a Redfish error payload.
+func checkSynchronousWriteResponse(response *http.Response) error {
+	raw, readErr := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if readErr != nil {
+		return fmt.Errorf("failed to read write response: %w", readErr)
+	}
+	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusCreated &&
+		response.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("unsupported %s write response status %d; synchronous completion is required", MultiStepMethod, response.StatusCode)
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil
+	}
+	var body struct {
+		Error json.RawMessage `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		return fmt.Errorf("failed to decode write response: %w", err)
+	}
+	if len(body.Error) > 0 && string(body.Error) != "null" {
+		return fmt.Errorf("BMC returned an error payload with HTTP status %d", response.StatusCode)
+	}
+	return nil
+}
+
+func getResourceTarget(c schemas.Client, targetURI string) (map[string]any, string, bool, error) {
+	resp, err := c.Get(targetURI)
+	if err != nil {
+		if isRedfishNotFound(err) {
+			return nil, "", false, nil
+		}
+		return nil, "", false, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, "", false, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, "", false, fmt.Errorf("received status code %d", resp.StatusCode)
+	}
+	rawBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, "", false, fmt.Errorf("failed to read response body: %w", err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rawBody, &body); err != nil {
+		return nil, "", false, fmt.Errorf("failed to unmarshal response body: %w", err)
+	}
+	return body, resp.Header.Get("ETag"), true, nil
+}
+
+func isRedfishNotFound(err error) bool {
+	var redfishErr *schemas.Error
+	return errors.As(err, &redfishErr) && redfishErr.HTTPReturnedStatusCode == http.StatusNotFound
 }
 
 // isSubMap checks if sub is a subset of main (recursively for nested maps).

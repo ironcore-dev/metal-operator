@@ -436,13 +436,16 @@ type Manager struct {
 
 // ApplyResult holds the outcome of a single settings apply operation.
 type ApplyResult struct {
-	// URI is the resource URI. For POST: Location header (created resource); for PATCH: request URI.
+	// URI is the resource URI. For POST it is the Location header (created resource);
+	// for PATCH it is the request URI; for MULTISTEP it is the verify URI.
 	URI string
 	// ETag from the response header or follow-up GET.
 	// May be a real ETag (e.g. "W/\"abc\"") or a body hash (prefixed "hash:sha256:").
 	ETag string
 	// IsPost is true when the value was applied via HTTP POST (ephemeral resource).
 	IsPost bool
+	// IsMultiStep is true when the resource is managed via a MULTISTEP definition (GET, conditional POST or PATCH, GET).
+	IsMultiStep bool
 	// RedfishError is the BMC's structured error for a non-2xx POST.
 	RedfishError *schemas.Error
 }

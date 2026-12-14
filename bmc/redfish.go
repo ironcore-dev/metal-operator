@@ -1504,7 +1504,8 @@ func findHTTPSCertURI(service *gofish.Service, certLocations *schemas.Certificat
 // The CertificateCollection parameter is serialized as a Redfish link object
 // ({@odata.id}) as required by the spec; gofish's built-in struct emits a bare string.
 // KeyPairAlgorithm values "RSA" and "EC" are translated to the Redfish standard
-// identifiers "TPM_ALG_RSA" and "TPM_ALG_ECDSA" before being sent.
+// identifiers "TPM_ALG_RSA" and "TPM_ALG_ECDSA". When KeyPairAlgorithm is empty,
+// "TPM_ALG_RSA" is sent (Redfish requires this parameter).
 func (r *RedfishBaseBMC) GenerateCSR(ctx context.Context, params CSRParameters) ([]byte, error) {
 	opClient := r.client.WithContext(ctx)
 	service := opClient.GetService()
@@ -1536,17 +1537,20 @@ func (r *RedfishBaseBMC) GenerateCSR(ctx context.Context, params CSRParameters) 
 	if len(params.AlternativeNames) > 0 {
 		payload["AlternativeNames"] = params.AlternativeNames
 	}
+	// KeyPairAlgorithm is a required Redfish parameter; always send it.
+	// Translate public API names to Redfish standard identifiers.
+	algo := "TPM_ALG_RSA" // default
 	if params.KeyPairAlgorithm != "" {
-		// Translate the public API algorithm names to Redfish standard identifiers.
-		algo := params.KeyPairAlgorithm
-		switch strings.ToUpper(algo) {
+		switch strings.ToUpper(params.KeyPairAlgorithm) {
 		case "RSA":
 			algo = "TPM_ALG_RSA"
 		case "EC", "ECDSA":
 			algo = "TPM_ALG_ECDSA"
+		default:
+			algo = params.KeyPairAlgorithm
 		}
-		payload["KeyPairAlgorithm"] = algo
 	}
+	payload["KeyPairAlgorithm"] = algo
 	if params.KeyBitLength != 0 {
 		payload["KeyBitLength"] = params.KeyBitLength
 	}

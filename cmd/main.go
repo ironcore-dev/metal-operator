@@ -97,12 +97,14 @@ func main() { // nolint: gocyclo
 		skipMigrations                     bool
 		bmcAuthMode                        string
 		bmcSessionCacheTTL                 time.Duration
+		discoveryTimeout                   time.Duration
 	)
 
 	flag.IntVar(&serverMaxConcurrentReconciles, "server-max-concurrent-reconciles", 5,
 		"The maximum number of concurrent Server reconciles.")
 	flag.IntVar(&serverClaimMaxConcurrentReconciles, "server-claim-max-concurrent-reconciles", 5,
 		"The maximum number of concurrent ServerClaim reconciles.")
+	flag.DurationVar(&discoveryTimeout, "discovery-timeout", 30*time.Minute, "Timeout for discovery boot")
 	flag.DurationVar(&resourcePollingInterval, "resource-polling-interval", 5*time.Second,
 		"Interval between polling resources")
 	flag.DurationVar(&resourcePollingTimeout, "resource-polling-timeout", 2*time.Minute, "Timeout for polling resources")
@@ -479,7 +481,6 @@ func main() { // nolint: gocyclo
 		EnforcePowerOff:         enforcePowerOff,
 		MaxConcurrentReconciles: serverMaxConcurrentReconciles,
 		Conditions:              conditionutils.NewAccessor(conditionutils.AccessorOptions{}),
-		DiscoveryIgnitionPath:   discoveryIgnitionPath,
 		BMCOptions:              bmcBaseOptions,
 		Dialer:                  bmcDialer,
 		DiscoveryTimeout:        discoveryTimeout,

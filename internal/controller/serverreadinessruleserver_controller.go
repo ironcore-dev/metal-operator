@@ -5,16 +5,14 @@ package controller
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"slices"
-	"strings"
 
 	metalv1alpha1 "github.com/ironcore-dev/metal-operator/api/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -25,26 +23,31 @@ import (
 )
 
 const (
-	serverReadinessRuleBootstrapCompletedAnnotationPrefix = "readiness.metal.ironcore.dev/bootstrap-completed-"
+	serverReadinessRuleAnnotationPrefix                   = "readiness.metal.ironcore.dev/"
+	serverReadinessRuleBootstrapCompletedAnnotationPrefix = serverReadinessRuleAnnotationPrefix + "bootstrap-completed-"
 
 	// maxAnnotationNameLength is the limit for the name part of an annotation key (after the "/").
 	maxAnnotationNameLength            = 63
 	bootstrapCompletedNamePrefixLength = len("bootstrap-completed-")
-	bootstrapCompletedHashLength       = 8
 )
 
 // bootstrapCompletedAnnotationKey returns the annotation key recording that a BootstrapOnly rule completed.
-// Rule names too long to fit the annotation name limit are truncated and suffixed with a hash of the full name.
-func bootstrapCompletedAnnotationKey(ruleName string) string {
-	maxRuleNameLength := maxAnnotationNameLength - bootstrapCompletedNamePrefixLength
-	if len(ruleName) <= maxRuleNameLength {
-		return serverReadinessRuleBootstrapCompletedAnnotationPrefix + ruleName
+//
+// Rules whose name fits the annotation name limit (43 characters) keep the legacy key "bootstrap-completed-<name>",
+// so completions already recorded on Servers stay valid and no migration is needed. Longer names could never be
+// persisted under that key, so they use "uid_<UID>" instead. UIDs are unique across object lifetimes, so keys cannot
+// collide, and a UUID keeps the name part at 40 characters. A recreated long-named rule gets a new UID and starts over.
+//
+// It returns an error if the resulting key is not a valid annotation key, e.g. because the UID is too long.
+func bootstrapCompletedAnnotationKey(rule *metalv1alpha1.ServerReadinessRule) (string, error) {
+	key := serverReadinessRuleBootstrapCompletedAnnotationPrefix + rule.Name
+	if len(rule.Name) > maxAnnotationNameLength-bootstrapCompletedNamePrefixLength {
+		key = serverReadinessRuleAnnotationPrefix + "uid_" + string(rule.UID)
 	}
-
-	sum := sha256.Sum256([]byte(ruleName))
-	suffix := "_" + hex.EncodeToString(sum[:])[:bootstrapCompletedHashLength]
-	truncated := strings.TrimRight(ruleName[:maxRuleNameLength-len(suffix)], "-.")
-	return serverReadinessRuleBootstrapCompletedAnnotationPrefix + truncated + suffix
+	if errs := validation.IsQualifiedName(key); len(errs) > 0 {
+		return "", fmt.Errorf("invalid bootstrap completed annotation key %q: %v", key, errs)
+	}
+	return key, nil
 }
 
 type ServerReadinessRuleServerReconciler struct {
@@ -80,7 +83,7 @@ func (r *ServerReadinessRuleServerReconciler) Reconcile(ctx context.Context, req
 		}
 
 		if rule.Spec.EnforcementMode == metalv1alpha1.EnforcementModeBootstrapOnly &&
-			r.isServerReadinessRuleBootstrapCompleted(server, rule.Name) {
+			r.isServerReadinessRuleBootstrapCompleted(server, &rule) {
 			log.V(5).Info("Skipping bootstrap completed rule")
 			continue
 		}
@@ -100,7 +103,11 @@ func (r *ServerReadinessRuleServerReconciler) Reconcile(ctx context.Context, req
 			log.V(5).Info("Server passes rule")
 			modified = removeTaint(server, rule.Spec.Taint) || modified
 			if rule.Spec.EnforcementMode == metalv1alpha1.EnforcementModeBootstrapOnly {
-				modified = setBootstrapCompleted(server, rule.Name) || modified
+				completed, err := setBootstrapCompleted(server, &rule)
+				if err != nil {
+					log.Error(err, "Not recording bootstrap completion of rule")
+				}
+				modified = completed || modified
 			}
 			continue
 		}
@@ -143,13 +150,16 @@ func addTaint(server *metalv1alpha1.Server, toAdd metalv1alpha1.Taint) (modified
 	return true
 }
 
-func setBootstrapCompleted(server *metalv1alpha1.Server, ruleName string) (modified bool) {
-	key := bootstrapCompletedAnnotationKey(ruleName)
+func setBootstrapCompleted(server *metalv1alpha1.Server, rule *metalv1alpha1.ServerReadinessRule) (modified bool, err error) {
+	key, err := bootstrapCompletedAnnotationKey(rule)
+	if err != nil {
+		return false, err
+	}
 	if _, ok := server.Annotations[key]; ok {
-		return false
+		return false, nil
 	}
 	metav1.SetMetaDataAnnotation(&server.ObjectMeta, key, "true")
-	return true
+	return true, nil
 }
 
 func (r *ServerReadinessRuleServerReconciler) ruleMatchesServer(
@@ -180,8 +190,12 @@ func (r *ServerReadinessRuleServerReconciler) compileServerReadinessRuleRequirem
 	return res
 }
 
-func (r *ServerReadinessRuleServerReconciler) isServerReadinessRuleBootstrapCompleted(server *metalv1alpha1.Server, ruleName string) bool {
-	_, ok := server.Annotations[bootstrapCompletedAnnotationKey(ruleName)]
+func (r *ServerReadinessRuleServerReconciler) isServerReadinessRuleBootstrapCompleted(server *metalv1alpha1.Server, rule *metalv1alpha1.ServerReadinessRule) bool {
+	key, err := bootstrapCompletedAnnotationKey(rule)
+	if err != nil {
+		return false
+	}
+	_, ok := server.Annotations[key]
 	return ok
 }
 

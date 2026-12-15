@@ -4,53 +4,56 @@
 package controller
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"strings"
 
 	metalv1alpha1 "github.com/ironcore-dev/metal-operator/api/v1alpha1"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	. "sigs.k8s.io/controller-runtime/pkg/envtest/komega"
 )
 
 var _ = Describe("bootstrapCompletedAnnotationKey", func() {
-	It("keeps the legacy key for short rule names", func() {
-		Expect(bootstrapCompletedAnnotationKey("my-rule")).To(Equal("readiness.metal.ironcore.dev/bootstrap-completed-my-rule"))
+	newRule := func(name string, uid types.UID) *metalv1alpha1.ServerReadinessRule {
+		return &metalv1alpha1.ServerReadinessRule{ObjectMeta: metav1.ObjectMeta{Name: name, UID: uid}}
+	}
+	keyOf := func(rule *metalv1alpha1.ServerReadinessRule) string {
+		key, err := bootstrapCompletedAnnotationKey(rule)
+		Expect(err).NotTo(HaveOccurred())
+		return key
+	}
+
+	It("keeps the legacy name based key for rule names that fit the annotation limit", func() {
+		Expect(keyOf(newRule("my-rule", "uid-1"))).To(Equal("readiness.metal.ironcore.dev/bootstrap-completed-my-rule"))
 		maxName := strings.Repeat("a", 43)
-		Expect(bootstrapCompletedAnnotationKey(maxName)).To(Equal(serverReadinessRuleBootstrapCompletedAnnotationPrefix + maxName))
+		Expect(keyOf(newRule(maxName, "uid-1"))).To(Equal(serverReadinessRuleBootstrapCompletedAnnotationPrefix + maxName))
 	})
 
-	It("produces a valid, deterministic and unique key for long rule names", func() {
-		longA := "metal-settings-hpe-proliant-dl380-gen11-cc-ironcore-9467b291"
-		longB := "metal-settings-hpe-proliant-dl380-gen11-cc-ironcore-9467b292"
-		keyA := bootstrapCompletedAnnotationKey(longA)
+	It("keys longer rule names by UID with a key that is valid and cannot collide with a rule name key", func() {
+		uid := types.UID("9467b291-4c5e-4f3a-8d1e-0123456789ab")
+		key := keyOf(newRule(strings.Repeat("a", 44), uid))
 
-		Expect(validation.IsQualifiedName(keyA)).To(BeEmpty())
-		Expect(bootstrapCompletedAnnotationKey(longA)).To(Equal(keyA))
-		Expect(bootstrapCompletedAnnotationKey(longB)).NotTo(Equal(keyA))
+		Expect(key).To(Equal("readiness.metal.ironcore.dev/uid_" + string(uid)))
+		Expect(validation.IsQualifiedName(key)).To(BeEmpty())
+		Expect(key).NotTo(HavePrefix(serverReadinessRuleBootstrapCompletedAnnotationPrefix))
 	})
 
-	It("does not collide a long rule name with a short rule name equal to its former hashed key", func() {
-		longName := strings.Repeat("a", 60)
-		sum := sha256.Sum256([]byte(longName))
-		shortName := strings.Repeat("a", 34) + "-" + hex.EncodeToString(sum[:])[:bootstrapCompletedHashLength]
-		Expect(validation.IsDNS1123Subdomain(shortName)).To(BeEmpty())
-
-		shortKey := bootstrapCompletedAnnotationKey(shortName)
-		longKey := bootstrapCompletedAnnotationKey(longName)
-
-		Expect(shortKey).To(Equal(serverReadinessRuleBootstrapCompletedAnnotationPrefix + shortName))
-		Expect(longKey).NotTo(Equal(shortKey))
-		Expect(validation.IsQualifiedName(longKey)).To(BeEmpty())
-		Expect(strings.TrimPrefix(longKey, serverReadinessRuleBootstrapCompletedAnnotationPrefix)).To(HaveLen(maxAnnotationNameLength - bootstrapCompletedNamePrefixLength))
+	It("gives a recreated rule with a longer name a new key", func() {
+		name := strings.Repeat("a", 44)
+		Expect(keyOf(newRule(name, "uid-1"))).NotTo(Equal(keyOf(newRule(name, "uid-2"))))
 	})
 
-	It("does not end the truncated part with a separator", func() {
-		name := strings.Repeat("a", 33) + "-" + strings.Repeat("b", 30)
-		Expect(validation.IsQualifiedName(bootstrapCompletedAnnotationKey(name))).To(BeEmpty())
+	It("returns an error instead of an invalid key if the UID does not fit", func() {
+		name := strings.Repeat("a", 44)
+		Expect(keyOf(newRule(name, types.UID(strings.Repeat("u", 59))))).NotTo(BeEmpty())
+
+		for _, uid := range []types.UID{types.UID(strings.Repeat("u", 60)), types.UID(strings.Repeat("u", 100)), ""} {
+			key, err := bootstrapCompletedAnnotationKey(newRule(name, uid))
+			Expect(err).To(HaveOccurred())
+			Expect(key).To(BeEmpty())
+		}
 	})
 })
 
@@ -133,7 +136,7 @@ var _ = Describe("ServerReadinessRuleServer Controller", func() {
 	})
 
 	Context("BootstrapOnly Mode", func() {
-		It("should add and remove the taint then the server matches", func(ctx SpecContext) {
+		DescribeTable("should add and remove the taint then the server matches", func(ctx SpecContext, ruleGenerateName string) {
 			By("creating a server")
 			server := &metalv1alpha1.Server{
 				GenerateName: "server-",
@@ -146,7 +149,7 @@ var _ = Describe("ServerReadinessRuleServer Controller", func() {
 
 			By("creating a server readiness rule")
 			rule := &metalv1alpha1.ServerReadinessRule{
-				GenerateName: "rule-",
+				GenerateName: ruleGenerateName,
 				Spec: metalv1alpha1.ServerReadinessRuleSpec{
 					Conditions: []metalv1alpha1.ConditionRequirement{
 						{
@@ -169,6 +172,8 @@ var _ = Describe("ServerReadinessRuleServer Controller", func() {
 			}
 			Expect(k8sClient.Create(ctx, rule)).Should(Succeed())
 			DeferCleanup(k8sClient.Delete, rule)
+			completedKey, err := bootstrapCompletedAnnotationKey(rule)
+			Expect(err).NotTo(HaveOccurred())
 
 			By("waiting for the server to be tainted as it does not have the condition")
 			Eventually(Object(server)).Should(HaveField("Spec.Taints", Equal([]metalv1alpha1.Taint{
@@ -188,7 +193,7 @@ var _ = Describe("ServerReadinessRuleServer Controller", func() {
 
 			By("waiting for the server to loose the taint and have the annotation")
 			Eventually(Object(server)).Should(SatisfyAll(
-				HaveField("Annotations", HaveKeyWithValue(bootstrapCompletedAnnotationKey(rule.Name), "true")),
+				HaveField("Annotations", HaveKeyWithValue(completedKey, "true")),
 				HaveField("Spec.Taints", BeEmpty()),
 			))
 
@@ -205,6 +210,9 @@ var _ = Describe("ServerReadinessRuleServer Controller", func() {
 
 			By("asserting the server does not get tainted again")
 			Consistently(Object(server)).Should(HaveField("Spec.Taints", BeEmpty()))
-		})
+		},
+			Entry("with a rule name that fits the annotation limit", "rule-"),
+			Entry("with a rule name longer than the annotation limit", strings.Repeat("r", 44)+"-"),
+		)
 	})
 })

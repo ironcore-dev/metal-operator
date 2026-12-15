@@ -184,6 +184,53 @@ var schemaYAML = typed.YAMLObject(`types:
         scalar: numeric
 - name: com.github.ironcore-dev.metal-operator.api.v1alpha1.ConsoleProtocolName
   scalar: string
+- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.DPU
+  map:
+    fields:
+    - name: apiVersion
+      type:
+        scalar: string
+    - name: kind
+      type:
+        scalar: string
+    - name: metadata
+      type:
+        namedType: io.k8s.apimachinery.pkg.apis.meta.v1.ObjectMeta
+    - name: spec
+      type:
+        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.DPUSpec
+    - name: status
+      type:
+        namedType: com.github.ironcore-dev.metal-operator.api.v1alpha1.DPUStatus
+- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.DPUSpec
+  map:
+    fields:
+    - name: bmcRef
+      type:
+        namedType: io.k8s.api.core.v1.LocalObjectReference
+    - name: serverRef
+      type:
+        namedType: io.k8s.api.core.v1.LocalObjectReference
+- name: com.github.ironcore-dev.metal-operator.api.v1alpha1.DPUStatus
+  map:
+    fields:
+    - name: conditions
+      type:
+        list:
+          elementType:
+            namedType: io.k8s.apimachinery.pkg.apis.meta.v1.Condition
+          elementRelationship: associative
+          keys:
+          - type
+    - name: manufacturer
+      type:
+        scalar: string
+    - name: model
+      type:
+        scalar: string
+    - name: serialNumber
+      type:
+        scalar: string
 - name: com.github.ironcore-dev.metal-operator.api.v1alpha1.Endpoint
   map:
     fields:

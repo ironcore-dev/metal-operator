@@ -82,6 +82,17 @@ rules:
 - apiGroups:
   - metal.ironcore.dev
   resources:
+  - dpus
+  verbs:
+  - create
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - metal.ironcore.dev
+  resources:
   - serverclaims
   verbs:
   - get

@@ -112,6 +112,18 @@ const (
 	// IPsAnnotation is the annotation on a Server carrying the comma-separated
 	// list of IP addresses.
 	IPsAnnotation = "metal.ironcore.dev/ips"
+
+	// LabelRole is the label key that selects the role of a BMC-managed device.
+	// The only defined value that changes reconcile behavior is RoleDPU.
+	LabelRole = "metal.ironcore.dev/role"
+
+	// RoleDPU is the value of LabelRole that marks a BMC as managing a DPU.
+	// A BMC with this label causes the BMC controller to create a DPU CR
+	// instead of a Server CR.
+	RoleDPU = "dpu"
+
+	// LabelServer is the label key on a DPU-BMC that names the host Server CR.
+	LabelServer = "metal.ironcore.dev/server"
 )
 
 var AnnotationToRedfishMapping = map[string]schemas.ResetType{

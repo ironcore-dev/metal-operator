@@ -13,7 +13,7 @@ KUBECTL=$REPO_ROOT/bin/kubectl
 # desired kind cluster name; default is "metal"
 KIND_CLUSTER_NAME="${KIND_CLUSTER_NAME:-metal}"
 
-if [[ "$(kind get clusters)" =~ .*"${KIND_CLUSTER_NAME}".* ]]; then
+if kind get clusters | grep -qxF "${KIND_CLUSTER_NAME}"; then
   echo "cluster already exists, moving on"
   exit 0
 fi

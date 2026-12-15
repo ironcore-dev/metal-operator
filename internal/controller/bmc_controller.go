@@ -63,6 +63,7 @@ type BMCReconciler struct {
 // +kubebuilder:rbac:groups=metal.ironcore.dev,resources=bmcs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=metal.ironcore.dev,resources=bmcs/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=metal.ironcore.dev,resources=bmcs/finalizers,verbs=update
+// +kubebuilder:rbac:groups=metal.ironcore.dev,resources=dpus,verbs=get;list;watch;create;update;patch
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
@@ -119,6 +120,7 @@ func (r *BMCReconciler) reconcile(ctx context.Context, bmcObj *metalv1alpha1.BMC
 			RequeueAfter: r.BMCClientRetryInterval,
 		}, nil
 	}
+
 	bmcClient, err := bmcutils.GetBMCClientFromBMC(ctx, r.Client, bmcObj, r.DefaultProtocol, r.SkipCertValidation, r.BMCOptions, bmcutils.BMCConnectivityCheckOption)
 	if err != nil {
 		if r.shouldResetBMC(bmcObj) {
@@ -177,10 +179,17 @@ func (r *BMCReconciler) reconcile(ctx context.Context, bmcObj *metalv1alpha1.BMC
 		}
 	}
 
-	if err := r.discoverServers(ctx, bmcClient, bmcObj); err != nil && !apierrors.IsNotFound(err) {
-		return ctrl.Result{}, fmt.Errorf("failed to discover servers: %w", err)
+	if bmcObj.Labels[metalv1alpha1.LabelRole] == metalv1alpha1.RoleDPU {
+		if err := r.discoverDPU(ctx, bmcClient, bmcObj); err != nil {
+			return ctrl.Result{}, fmt.Errorf("failed to discover DPU: %w", err)
+		}
+		log.V(1).Info("Reconciled BMC as DPU")
+	} else {
+		if err := r.discoverServers(ctx, bmcClient, bmcObj); err != nil && !apierrors.IsNotFound(err) {
+			return ctrl.Result{}, fmt.Errorf("failed to discover servers: %w", err)
+		}
+		log.V(1).Info("Discovered servers")
 	}
-	log.V(1).Info("Discovered servers")
 
 	log.V(1).Info("Reconciled BMC")
 	return ctrl.Result{}, nil
@@ -284,6 +293,52 @@ func (r *BMCReconciler) discoverServers(ctx context.Context, bmcClient bmc.BMC, 
 	if len(errs) > 0 {
 		return fmt.Errorf("errors occurred during server discovery: %w", errors.Join(errs...))
 	}
+	return nil
+}
+
+func (r *BMCReconciler) discoverDPU(ctx context.Context, bmcClient bmc.BMC, bmcObj *metalv1alpha1.BMC) error {
+	log := ctrl.LoggerFrom(ctx)
+	serverName := bmcObj.Labels[metalv1alpha1.LabelServer]
+	if serverName == "" {
+		return fmt.Errorf("BMC %s has role=%s but is missing label %s", bmcObj.Name, metalv1alpha1.RoleDPU, metalv1alpha1.LabelServer)
+	}
+
+	systems, err := bmcClient.GetSystems(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to get systems for DPU BMC %s: %w", bmcObj.Name, err)
+	}
+
+	dpu := &metalv1alpha1.DPU{}
+	dpu.Name = bmcObj.Name
+	opResult, err := controllerutil.CreateOrPatch(ctx, r.Client, dpu, func() error {
+		metautils.SetLabels(dpu, bmcObj.Labels)
+		dpu.Spec.BMCRef = corev1.LocalObjectReference{Name: bmcObj.Name}
+		dpu.Spec.ServerRef = corev1.LocalObjectReference{Name: serverName}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("failed to create or patch DPU %s: %w", dpu.Name, err)
+	}
+	switch opResult {
+	case controllerutil.OperationResultCreated:
+		log.V(1).Info("Created DPU", "DPU", dpu.Name)
+	case controllerutil.OperationResultUpdated:
+		log.V(1).Info("Updated DPU", "DPU", dpu.Name)
+	default:
+		log.V(1).Info("DPU already up to date", "DPU", dpu.Name)
+	}
+
+	if len(systems) > 0 {
+		dpuBase := dpu.DeepCopy()
+		dpu.Status.Manufacturer = systems[0].Manufacturer
+		dpu.Status.Model = systems[0].Model
+		dpu.Status.SerialNumber = systems[0].SerialNumber
+		if err := r.Status().Patch(ctx, dpu, client.MergeFrom(dpuBase)); err != nil {
+			return fmt.Errorf("failed to patch DPU status %s: %w", dpu.Name, err)
+		}
+		log.V(1).Info("Updated DPU status", "Manufacturer", dpu.Status.Manufacturer, "Model", dpu.Status.Model)
+	}
+
 	return nil
 }
 

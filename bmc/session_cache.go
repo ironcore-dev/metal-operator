@@ -136,11 +136,10 @@ func (c *SessionCache) Close() {
 		if sess == nil || sess.ID == "" {
 			continue
 		}
-		//nolint:gosec
 		httpClient := &http.Client{
 			Timeout: 10 * time.Second,
 			Transport: &http.Transport{
-				TLSClientConfig: &tls.Config{InsecureSkipVerify: insecureTLS},
+				TLSClientConfig: &tls.Config{InsecureSkipVerify: insecureTLS}, // #nosec G402 -- InsecureSkipVerify is controlled by the caller's skipCertValidation flag.
 			},
 			// Prevent X-Auth-Token from following redirects to another host.
 			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
@@ -183,7 +182,7 @@ func (c *SessionCache) createSession(ctx context.Context, opts Options) (*gofish
 
 	var bmcTTL time.Duration
 	if ss, err := client.Service.SessionService(); err == nil && ss.SessionTimeout > 0 {
-		bmcTTL = time.Duration(ss.SessionTimeout) * time.Second
+		bmcTTL = time.Duration(ss.SessionTimeout) * time.Second // #nosec G115 -- SessionTimeout is a small positive integer (seconds); overflow is not possible in practice.
 	}
 
 	client.HTTPClient.CloseIdleConnections()

@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"sync"
 	"sync/atomic"
 
 	"github.com/stmcginnis/gofish"
@@ -70,16 +71,30 @@ func (p *SessionDialer) Dial(ctx context.Context, o Options) (BMC, error) {
 }
 
 // retryRoundTripper recovers from BMC-side session eviction (e.g. BMC restart)
-// without surfacing a 401/403 to the caller.
+// without surfacing a 401/403 to the caller. After a successful token refresh
+// it also injects the new token into every subsequent request, since the gofish
+// client still carries the stale token in its internal auth state.
 type retryRoundTripper struct {
-	base    http.RoundTripper
-	cache   *SessionCache
-	key     SessionCacheKey
-	opts    Options
-	retried atomic.Bool
+	base        http.RoundTripper
+	cache       *SessionCache
+	key         SessionCacheKey
+	opts        Options
+	retried     atomic.Bool
+	refreshedMu sync.RWMutex
+	refreshed   string // non-empty after a successful token refresh
 }
 
 func (r *retryRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	// If we already refreshed the session token, inject it into every request so
+	// the gofish client's stale cached token is not used for subsequent calls.
+	r.refreshedMu.RLock()
+	newToken := r.refreshed
+	r.refreshedMu.RUnlock()
+	if newToken != "" {
+		req = req.Clone(req.Context())
+		req.Header.Set("X-Auth-Token", newToken)
+	}
+
 	resp, err := r.base.RoundTrip(req)
 	if err != nil {
 		return resp, err
@@ -97,6 +112,10 @@ func (r *retryRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 	if sessionErr != nil {
 		return nil, sessionErr
 	}
+
+	r.refreshedMu.Lock()
+	r.refreshed = session.Token
+	r.refreshedMu.Unlock()
 
 	retryReq := req.Clone(req.Context())
 	retryReq.Header.Set("X-Auth-Token", session.Token)

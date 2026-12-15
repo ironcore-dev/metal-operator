@@ -140,6 +140,15 @@ func connectOEMHelperTestClient(server *httptest.Server) *gofish.APIClient {
 	return client
 }
 
+var _ = Describe("httpBasedUpdateBMCAttributes apply time", func() {
+	It("rejects non-immediate apply times", func() {
+		results, err := httpBasedUpdateBMCAttributes(nil, schemas.SettingsAttributes{}, schemas.OnResetSettingsApplyTime)
+
+		Expect(err).To(MatchError("does not support scheduled apply time for BMC attributes"))
+		Expect(results).To(BeNil())
+	})
+})
+
 var _ = Describe("httpBasedUpdateBMCAttributes POST", func() {
 	It("fetches the ETag for a POST-created resource from its Location", func() {
 		mux := http.NewServeMux()

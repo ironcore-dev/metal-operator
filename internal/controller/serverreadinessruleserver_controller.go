@@ -42,7 +42,7 @@ func bootstrapCompletedAnnotationKey(ruleName string) string {
 	}
 
 	sum := sha256.Sum256([]byte(ruleName))
-	suffix := "-" + hex.EncodeToString(sum[:])[:bootstrapCompletedHashLength]
+	suffix := "_" + hex.EncodeToString(sum[:])[:bootstrapCompletedHashLength]
 	truncated := strings.TrimRight(ruleName[:maxRuleNameLength-len(suffix)], "-.")
 	return serverReadinessRuleBootstrapCompletedAnnotationPrefix + truncated + suffix
 }

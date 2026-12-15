@@ -4,6 +4,8 @@
 package controller
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"strings"
 
 	metalv1alpha1 "github.com/ironcore-dev/metal-operator/api/v1alpha1"
@@ -29,6 +31,21 @@ var _ = Describe("bootstrapCompletedAnnotationKey", func() {
 		Expect(validation.IsQualifiedName(keyA)).To(BeEmpty())
 		Expect(bootstrapCompletedAnnotationKey(longA)).To(Equal(keyA))
 		Expect(bootstrapCompletedAnnotationKey(longB)).NotTo(Equal(keyA))
+	})
+
+	It("does not collide a long rule name with a short rule name equal to its former hashed key", func() {
+		longName := strings.Repeat("a", 60)
+		sum := sha256.Sum256([]byte(longName))
+		shortName := strings.Repeat("a", 34) + "-" + hex.EncodeToString(sum[:])[:bootstrapCompletedHashLength]
+		Expect(validation.IsDNS1123Subdomain(shortName)).To(BeEmpty())
+
+		shortKey := bootstrapCompletedAnnotationKey(shortName)
+		longKey := bootstrapCompletedAnnotationKey(longName)
+
+		Expect(shortKey).To(Equal(serverReadinessRuleBootstrapCompletedAnnotationPrefix + shortName))
+		Expect(longKey).NotTo(Equal(shortKey))
+		Expect(validation.IsQualifiedName(longKey)).To(BeEmpty())
+		Expect(strings.TrimPrefix(longKey, serverReadinessRuleBootstrapCompletedAnnotationPrefix)).To(HaveLen(maxAnnotationNameLength - bootstrapCompletedNamePrefixLength))
 	})
 
 	It("does not end the truncated part with a separator", func() {

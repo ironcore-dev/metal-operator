@@ -5,6 +5,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 
@@ -12,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -22,8 +24,40 @@ import (
 )
 
 const (
-	serverReadinessRuleBootstrapCompletedAnnotationPrefix = "readiness.metal.ironcore.dev/bootstrap-completed-"
+	serverReadinessRuleAnnotationPrefix = "readiness.metal.ironcore.dev/"
+
+	// legacyBootstrapCompletedAnnotationPrefix is the prefix of the name based keys written by earlier versions.
+	// They are only read, never written.
+	legacyBootstrapCompletedAnnotationPrefix = serverReadinessRuleAnnotationPrefix + "bootstrap-completed-"
 )
+
+// bootstrapCompletedAnnotationKey returns the annotation key recording that a BootstrapOnly rule completed.
+// It is keyed by the rule UID, which is unique across object lifetimes and keeps the key within the annotation name
+// limit however long the rule name is. A recreated rule gets a new UID and is therefore evaluated again.
+//
+// It returns an error if the resulting key is not a valid annotation key, e.g. because the UID is too long.
+func bootstrapCompletedAnnotationKey(rule *metalv1alpha1.ServerReadinessRule) (string, error) {
+	key := serverReadinessRuleAnnotationPrefix + "uid_" + string(rule.UID)
+	if errs := validation.IsQualifiedName(key); len(errs) > 0 {
+		return "", fmt.Errorf("invalid bootstrap completed annotation key %q: %v", key, errs)
+	}
+	return key, nil
+}
+
+// legacyBootstrapCompletedAnnotationKey returns the name based key earlier versions wrote.
+func legacyBootstrapCompletedAnnotationKey(ruleName string) string {
+	return legacyBootstrapCompletedAnnotationPrefix + ruleName
+}
+
+// bootstrapCompletedAnnotationValue returns the value written to the completion annotation. It carries the rule name
+// so that annotations keyed by UID can be traced back to their rule.
+func bootstrapCompletedAnnotationValue(ruleName string) string {
+	value, err := json.Marshal(map[string]string{"rule-name": ruleName})
+	if err != nil {
+		return "true"
+	}
+	return string(value)
+}
 
 type ServerReadinessRuleServerReconciler struct {
 	client.Client
@@ -57,8 +91,16 @@ func (r *ServerReadinessRuleServerReconciler) Reconcile(ctx context.Context, req
 			continue
 		}
 
+		if rule.Spec.EnforcementMode == metalv1alpha1.EnforcementModeBootstrapOnly {
+			migrated, err := migrateLegacyBootstrapCompleted(server, &rule)
+			if err != nil {
+				log.Error(err, "Not migrating legacy bootstrap completion of rule")
+			}
+			modified = migrated || modified
+		}
+
 		if rule.Spec.EnforcementMode == metalv1alpha1.EnforcementModeBootstrapOnly &&
-			r.isServerReadinessRuleBootstrapCompleted(server, rule.Name) {
+			r.isServerReadinessRuleBootstrapCompleted(server, &rule) {
 			log.V(5).Info("Skipping bootstrap completed rule")
 			continue
 		}
@@ -78,7 +120,11 @@ func (r *ServerReadinessRuleServerReconciler) Reconcile(ctx context.Context, req
 			log.V(5).Info("Server passes rule")
 			modified = removeTaint(server, rule.Spec.Taint) || modified
 			if rule.Spec.EnforcementMode == metalv1alpha1.EnforcementModeBootstrapOnly {
-				modified = setBootstrapCompleted(server, rule.Name) || modified
+				completed, err := setBootstrapCompleted(server, &rule)
+				if err != nil {
+					log.Error(err, "Not recording bootstrap completion of rule")
+				}
+				modified = completed || modified
 			}
 			continue
 		}
@@ -121,12 +167,31 @@ func addTaint(server *metalv1alpha1.Server, toAdd metalv1alpha1.Taint) (modified
 	return true
 }
 
-func setBootstrapCompleted(server *metalv1alpha1.Server, ruleName string) (modified bool) {
-	if _, ok := server.Annotations[serverReadinessRuleBootstrapCompletedAnnotationPrefix+ruleName]; ok {
-		return false
+func setBootstrapCompleted(server *metalv1alpha1.Server, rule *metalv1alpha1.ServerReadinessRule) (modified bool, err error) {
+	key, err := bootstrapCompletedAnnotationKey(rule)
+	if err != nil {
+		return false, err
 	}
-	metav1.SetMetaDataAnnotation(&server.ObjectMeta, serverReadinessRuleBootstrapCompletedAnnotationPrefix+ruleName, "true")
-	return true
+	if _, ok := server.Annotations[key]; ok {
+		return false, nil
+	}
+	metav1.SetMetaDataAnnotation(&server.ObjectMeta, key, bootstrapCompletedAnnotationValue(rule.Name))
+	return true, nil
+}
+
+// migrateLegacyBootstrapCompleted replaces the legacy name based completion annotation of the rule by the UID based
+// one. Rule names are unique, so the legacy annotation of that name belongs to this rule. The legacy annotation is
+// kept if the UID based one cannot be written.
+func migrateLegacyBootstrapCompleted(server *metalv1alpha1.Server, rule *metalv1alpha1.ServerReadinessRule) (modified bool, err error) {
+	legacyKey := legacyBootstrapCompletedAnnotationKey(rule.Name)
+	if _, ok := server.Annotations[legacyKey]; !ok {
+		return false, nil
+	}
+	if _, err := setBootstrapCompleted(server, rule); err != nil {
+		return false, err
+	}
+	delete(server.Annotations, legacyKey)
+	return true, nil
 }
 
 func (r *ServerReadinessRuleServerReconciler) ruleMatchesServer(
@@ -157,8 +222,17 @@ func (r *ServerReadinessRuleServerReconciler) compileServerReadinessRuleRequirem
 	return res
 }
 
-func (r *ServerReadinessRuleServerReconciler) isServerReadinessRuleBootstrapCompleted(server *metalv1alpha1.Server, ruleName string) bool {
-	_, ok := server.Annotations[serverReadinessRuleBootstrapCompletedAnnotationPrefix+ruleName]
+// isServerReadinessRuleBootstrapCompleted reports whether the rule completed on the server. Only the presence of an
+// annotation matters, whatever its value, so the legacy name based key with the value "true" is still honoured.
+func (r *ServerReadinessRuleServerReconciler) isServerReadinessRuleBootstrapCompleted(server *metalv1alpha1.Server, rule *metalv1alpha1.ServerReadinessRule) bool {
+	if _, ok := server.Annotations[legacyBootstrapCompletedAnnotationKey(rule.Name)]; ok {
+		return true
+	}
+	key, err := bootstrapCompletedAnnotationKey(rule)
+	if err != nil {
+		return false
+	}
+	_, ok := server.Annotations[key]
 	return ok
 }
 

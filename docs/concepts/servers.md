@@ -268,6 +268,8 @@ spec:
 
 Once both taints are gone, the server is claimable by regular workloads. `BootstrapOnly` fits one-time gates like the ones above, since each gate is evaluated only until the taint is removed once. `Continuous` re-enforces the taint if the condition disappears again. Multiple gates compose freely: one taint per initialization stage and one rule per taint, all evaluated independently.
 
+For a `BootstrapOnly` rule, the controller records on the `Server` that the rule has completed, using the annotation `readiness.metal.ironcore.dev/uid_<rule UID>` with the value `{"rule-name":"<rule name>"}`, and skips the rule for that server from then on. The UID keeps the annotation name within the 63 character limit however long the rule name is, and the rule name in the value tells which rule it belongs to. The UID changes when a rule is deleted and recreated, so a recreated rule is evaluated again on every matching server. Annotations written by earlier versions, `readiness.metal.ironcore.dev/bootstrap-completed-<rule name>` with the value `true`, are still honoured and are replaced by the UID annotation the next time the `Server` is reconciled. The controller never removes any other of these annotations.
+
 ## Parking
 
 Parking takes a `Server` out of the `ServerClaim` lifecycle so an external component can run an

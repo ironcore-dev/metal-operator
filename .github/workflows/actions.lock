@@ -41,7 +41,7 @@ workflows:
     '.github/workflows/sast.yml':
         - 'actions/checkout@v7.0.1'
         - 'github/codeql-action@v4.39.6'
-        - 'securego/gosec@v2.30.0'
+        - 'securego/gosec@v2.31.0'
     '.github/workflows/test-chart.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-go@v7.1.0'
@@ -140,8 +140,8 @@ dependencies:
         commit: 'sha1-d1a19e60e81a7e650d00a7de9277f87e439117ea'
         owner_id: 58292376
         repo_id: 139022359
-    'securego/gosec@v2.30.0':
-        ref: 'v2.30.0'
-        commit: 'sha1-5eb1d104ef85ff2c905c877eb600e8c1dee33a22'
+    'securego/gosec@v2.31.0':
+        ref: 'v2.31.0'
+        commit: 'sha1-3e309094c05c469c5b2b2c6c07a8514f24a639f0'
         owner_id: 23195997
         repo_id: 63625434
